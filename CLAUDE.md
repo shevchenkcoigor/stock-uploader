@@ -26,6 +26,13 @@ Window tests (`app/e2e`, own `package.json`; part of `CI gate` on Linux, Windows
 
 `.claude/agents/`: `rust-dev` (`app/src-tauri`, preloads the `rust-guidelines` skill), `ts-dev` (`app/src`, preloads `google-ts-style`), `build-dev` (CI, bundling, releases) and `reviewer` (read-only, both skills). The skills are the user's own, in `~/.claude/skills`, not part of this repository. The agents do not commit or push; the main session does the delivery steps below.
 
+**New code is written by the subagents, not by the main session.** This is a standing request to spawn them, for features, fixes and refactoring alike:
+
+- Rust in `app/src-tauri` → `rust-dev`; TypeScript/React in `app/src` → `ts-dev`; CI, bundling, dependencies and releases → `build-dev`. For files outside those areas (e.g. `app/e2e`), use the closest agent.
+- Give each agent the worktree path, the issue and what the other side expects. For a change across both sides, agree on the command's shape (name, arguments, returned types) in both prompts, or run `rust-dev` first.
+- Before committing a code change, run `reviewer` on the worktree. Send its findings back to the agent that owns the code.
+- The main session plans, checks the agents' reports and delivers. Documentation-only changes need no agent.
+
 ## Architecture
 
 Pipeline: `scan → caption → (review/approve) → prepare + upload → [portal, manual] → submitted`. The Upload page's button first prepares every pending file (copies with embedded metadata, a no-op when they are current) and then uploads the copies; files already on SFTP are listed but skipped; «mark submitted» (all uploaded files) is on the same page. There are no batches.
