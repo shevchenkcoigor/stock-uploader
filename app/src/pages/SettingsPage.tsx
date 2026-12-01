@@ -3,6 +3,7 @@ import { CheckButton } from '../components/CheckResult'
 import { UpdateSection } from '../components/UpdateSection'
 import { Button, Field, NumberInput, Section, Segmented, TextInput } from '../components/form'
 import { settingsApi, type ThemeMode } from '../lib/api'
+import { checkSftpWithConsent } from '../lib/hostKey'
 import { useSettings, type SaveState } from '../lib/useSettings'
 
 const MAX_CAPTION_LIMIT = 20_000
@@ -89,7 +90,7 @@ export function SettingsPage() {
               />
             </Field>
           </div>
-          <CheckButton label="Проверить SFTP" beforeRun={model.flush} run={settingsApi.checkSftp} />
+          <CheckButton label="Проверить SFTP" beforeRun={model.flush} run={checkSftpWithConsent} />
         </Section>
 
         <Section title="Описание через Claude" hint="Заголовки и ключевые слова генерирует локальный Claude Code.">

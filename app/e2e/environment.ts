@@ -19,6 +19,7 @@ const dataDirs: Partial<Record<NodeJS.Platform, string>> = {
 }
 const dataDir = dataDirs[process.platform] ?? join(home, '.local', 'share')
 export const settingsFile = join(dataDir, 'com.stock-uploader.desktop', 'settings.json')
+export const hostKeysFile = join(dataDir, 'Stock Uploader', 'sftp_hosts.json')
 
 // Stands in for `claude`: no scenario may reach the real one.
 const fakeClaude = join(home, windows ? 'fake-claude.exe' : 'fake-claude')

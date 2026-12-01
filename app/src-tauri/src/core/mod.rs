@@ -11,6 +11,7 @@ mod e2e;
 pub mod embed;
 pub mod env;
 pub mod export;
+pub mod host_keys;
 pub mod imaging;
 pub mod metadata;
 pub mod migrate;

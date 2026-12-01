@@ -139,6 +139,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::core::host_keys;
 
     fn old_data(root: &Path) -> (PathBuf, PathBuf) {
         let (old, new) = (root.join("Adobe Stock Uploader"), root.join("Stock Uploader"));
@@ -243,6 +244,22 @@ mod tests {
 
         assert!(!migrate_data_dir(&old, &new).unwrap());
         assert_eq!(data_dir(&old, &new), old);
+    }
+
+    #[test]
+    fn remembered_server_keys_in_the_new_folder_do_not_count_as_data_and_survive_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let (old, new) = old_data(root.path());
+        let keys = new.join(host_keys::FILE_NAME);
+        let fingerprint = host_keys::fingerprint(&[1; 32]);
+        host_keys::trust(&keys, "example.com", 22, &fingerprint).unwrap();
+        let saved = fs::read(&keys).unwrap();
+        assert_eq!(data_dir(&old, &new), old, "the old data is still the one in use");
+
+        assert!(migrate_data_dir(&old, &new).unwrap());
+
+        assert_eq!(data_dir(&old, &new), new);
+        assert_eq!(fs::read(&keys).unwrap(), saved);
     }
 
     #[test]

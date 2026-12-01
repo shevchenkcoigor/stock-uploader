@@ -5,7 +5,8 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 
 use super::export::{ExportReadiness, export_readiness, readiness_text};
-use super::sftp::Uploader;
+use super::host_keys::{HostKeyPrompt, RememberedKey};
+use super::sftp::{ConnectError, Uploader};
 use super::state;
 use crate::error::AppResult;
 
@@ -19,6 +20,8 @@ pub struct UploadReport {
     pub error: Option<String>,
     /// Why nothing was sent: the files have no up-to-date copies with embedded metadata yet.
     pub blocked: Option<String>,
+    /// Why nothing was sent: the server's key has changed and the user has to accept it first.
+    pub host_key: Option<HostKeyPrompt>,
     pub stopped: bool,
 }
 
@@ -34,10 +37,11 @@ pub struct UploadProgress {
     pub size: u64,
 }
 
-/// Uploads every pending file; uploaded and submitted ones are skipped. `connect` is called only when there is something to send.
+/// Uploads every pending file; uploaded and submitted ones are skipped. `connect` is called only when there is something
+/// to send, and passes on a server key it has remembered for the first time, which goes into the log.
 pub fn upload_pending(
     conn: &Connection,
-    connect: impl FnOnce() -> Result<Box<dyn Uploader>, String>,
+    connect: impl FnOnce(&mut dyn FnMut(RememberedKey)) -> Result<Box<dyn Uploader>, ConnectError>,
     on_progress: &mut dyn FnMut(UploadProgress),
     should_stop: &dyn Fn() -> bool,
 ) -> AppResult<UploadReport> {
@@ -55,9 +59,17 @@ pub fn upload_pending(
         return Ok(report);
     }
     state::log_event(conn, "upload", &format!("started, {total} files"), "info", None)?;
-    let mut uploader = match connect() {
+    let mut remembered = None;
+    let connected = connect(&mut |key| remembered = Some(key));
+    // also when the login then failed: the key stays stored, and this is where its fingerprint is shown
+    if let Some(RememberedKey { host, port, fingerprint }) = remembered {
+        let message = format!("remembered host key of {host}:{port}: {fingerprint}");
+        state::log_event(conn, "upload", &message, "info", None)?;
+    }
+    let mut uploader = match connected {
         Ok(uploader) => uploader,
-        Err(error) => return fail_run(conn, report, &error),
+        Err(ConnectError::Failed(error)) => return fail_run(conn, report, &error),
+        Err(ConnectError::HostKey(prompt)) => return report_changed_host_key(conn, report, prompt),
     };
     let mut errors: HashMap<String, String> = HashMap::new();
     let mut done = 0;
@@ -120,6 +132,19 @@ fn fail_run(conn: &Connection, mut report: UploadReport, error: &str) -> AppResu
     let message = format!("cannot upload: {error}");
     state::log_event(conn, "upload", &message, "error", None)?;
     report.error = Some(message);
+    Ok(report)
+}
+
+/// The server's key has changed: nothing was sent, and the report carries the question for the user.
+fn report_changed_host_key(
+    conn: &Connection,
+    mut report: UploadReport,
+    prompt: HostKeyPrompt,
+) -> AppResult<UploadReport> {
+    let HostKeyPrompt { host, port, fingerprint, previous_fingerprint: previous, .. } = &prompt;
+    let message = format!("not sent, host key of {host}:{port} changed from {previous} to {fingerprint}");
+    state::log_event(conn, "upload", &message, "error", None)?;
+    report.host_key = Some(prompt);
     Ok(report)
 }
 
@@ -186,7 +211,7 @@ mod tests {
         let mut steps = Vec::new();
         let report = upload_pending(
             &conn,
-            || Ok(Box::new(Fake { sent: vec![], fail_on: None })),
+            |_| Ok(Box::new(Fake { sent: vec![], fail_on: None })),
             &mut |p| steps.push(p.message),
             &|| false,
         )
@@ -201,7 +226,7 @@ mod tests {
         let (_dir, conn) = setup(3);
         let report = upload_pending(
             &conn,
-            || Ok(Box::new(Fake { sent: vec![], fail_on: Some("p1.jpg") })),
+            |_| Ok(Box::new(Fake { sent: vec![], fail_on: Some("p1.jpg") })),
             &mut |_| {},
             &|| false,
         )
@@ -215,7 +240,9 @@ mod tests {
     #[test]
     fn files_without_current_copies_is_not_uploaded() {
         let (_dir, conn) = setup(2);
-        let never = || -> Result<Box<dyn Uploader>, String> { panic!("must not connect") };
+        let never = |_: &mut dyn FnMut(RememberedKey)| -> Result<Box<dyn Uploader>, ConnectError> {
+            panic!("must not connect")
+        };
 
         // a title changed after the copies were made: they are stale
         conn.execute("UPDATE files SET title = 'Edited later Generative AI' WHERE filename = 'p0.jpg'", []).unwrap();
@@ -236,24 +263,72 @@ mod tests {
     #[test]
     fn a_connection_failure_ends_the_run_and_leaves_everything_pending() {
         let (_dir, conn) = setup(2);
-        let report =
-            upload_pending(&conn, || Err("вход не выполнен: bad password".to_string()), &mut |_| {}, &|| false)
-                .unwrap();
+        let refused =
+            |_: &mut dyn FnMut(RememberedKey)| Err(ConnectError::Failed("вход не выполнен: bad password".to_string()));
+        let report = upload_pending(&conn, refused, &mut |_| {}, &|| false).unwrap();
         assert_eq!(report.error.as_deref(), Some("cannot upload: вход не выполнен: bad password"));
         assert!(statuses(&conn).iter().all(|(status, _)| status == "pending"));
+    }
+
+    #[test]
+    fn a_changed_host_key_is_reported_and_nothing_is_sent() {
+        let (_dir, conn) = setup(2);
+        let prompt = HostKeyPrompt {
+            host: "sftp.example.com".to_string(),
+            port: 22,
+            key_type: "ssh-rsa".to_string(),
+            fingerprint: "SHA256:new".to_string(),
+            previous_fingerprint: "SHA256:old".to_string(),
+        };
+        let asked = prompt.clone();
+        let report = upload_pending(&conn, |_| Err(ConnectError::HostKey(asked)), &mut |_| {}, &|| false).unwrap();
+        assert_eq!(report.host_key, Some(prompt));
+        assert_eq!((report.total, report.uploaded, report.error, report.blocked), (2, 0, None, None));
+        assert!(statuses(&conn).iter().all(|(status, error)| status == "pending" && error.is_none()));
+        let (message, level) = events(&conn).pop().unwrap();
+        assert_eq!(level, "error");
+        assert!(message.contains("changed from SHA256:old to SHA256:new"), "{message}");
+    }
+
+    #[test]
+    fn a_newly_remembered_host_key_is_logged_even_when_the_login_then_fails() {
+        for login_fails in [false, true] {
+            let (_dir, conn) = setup(1);
+            let connect = |on_remembered: &mut dyn FnMut(RememberedKey)| -> Result<Box<dyn Uploader>, ConnectError> {
+                on_remembered(RememberedKey {
+                    host: "sftp.example.com".to_string(),
+                    port: 22,
+                    fingerprint: "SHA256:first".to_string(),
+                });
+                if login_fails {
+                    return Err(ConnectError::Failed("вход не выполнен".to_string()));
+                }
+                Ok(Box::new(Fake { sent: vec![], fail_on: None }))
+            };
+            let report = upload_pending(&conn, connect, &mut |_| {}, &|| false).unwrap();
+            assert_eq!((report.uploaded, report.host_key), (usize::from(!login_fails), None));
+            let remembered =
+                ("remembered host key of sftp.example.com:22: SHA256:first".to_string(), "info".to_string());
+            assert!(events(&conn).contains(&remembered), "{:?}", events(&conn));
+        }
+    }
+
+    fn events(conn: &Connection) -> Vec<(String, String)> {
+        let mut query = conn.prepare("SELECT message, level FROM events ORDER BY id").unwrap();
+        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect()
     }
 
     #[test]
     fn stopping_leaves_the_rest_untouched_and_an_empty_queue_never_connects() {
         let (_dir, conn) = setup(2);
         let report =
-            upload_pending(&conn, || Ok(Box::new(Fake { sent: vec![], fail_on: None })), &mut |_| {}, &|| true)
+            upload_pending(&conn, |_| Ok(Box::new(Fake { sent: vec![], fail_on: None })), &mut |_| {}, &|| true)
                 .unwrap();
         assert!(report.stopped && report.uploaded == 0);
         assert!(statuses(&conn).iter().all(|(status, error)| status == "pending" && error.is_none()));
 
         conn.execute("UPDATE files SET status = 'uploaded'", []).unwrap();
-        let empty = upload_pending(&conn, || panic!("must not connect"), &mut |_| {}, &|| false).unwrap();
+        let empty = upload_pending(&conn, |_| panic!("must not connect"), &mut |_| {}, &|| false).unwrap();
         assert_eq!(empty.total, 0);
     }
 
@@ -268,7 +343,7 @@ mod tests {
             ["uploaded", "submitted", "pending"]
         );
         let report =
-            upload_pending(&conn, || Ok(Box::new(Fake { sent: vec![], fail_on: None })), &mut |_| {}, &|| false)
+            upload_pending(&conn, |_| Ok(Box::new(Fake { sent: vec![], fail_on: None })), &mut |_| {}, &|| false)
                 .unwrap();
         assert_eq!((report.total, report.uploaded), (1, 1));
     }
