@@ -2,16 +2,17 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { PrepareReport, QueueFile, SubmittedReport, UploadReport } from '../lib/api'
+import type { HostKeyPrompt, PrepareReport, QueueFile, SubmittedReport, UploadReport } from '../lib/api'
 import { UploadPage } from './UploadPage'
 
 // The Tauri boundary: `invoke` (commands), `listen` (events) and the confirmation dialog.
 const invoke = vi.hoisted(() => vi.fn())
 const ask = vi.hoisted(() => vi.fn())
+const message = vi.hoisted(() => vi.fn())
 const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask, message }))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: (name: string, handler: (event: { payload: unknown }) => void) => {
     listeners.set(name, handler)
@@ -20,10 +21,20 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 const prepared: PrepareReport = { total: 2, prepared: 2, current: 0, problems: [], failed: [], stopped: false }
-const sent: UploadReport = { total: 2, uploaded: 2, failed: [], error: null, blocked: null, stopped: false }
+const sent: UploadReport = { total: 2, uploaded: 2, failed: [], error: null, blocked: null, hostKey: null, stopped: false }
+
+const prompt: HostKeyPrompt = {
+  host: 'sftp.example.com',
+  port: 22,
+  keyType: 'ssh-rsa',
+  fingerprint: 'SHA256:new',
+  previousFingerprint: null,
+}
+const unsent: UploadReport = { ...sent, uploaded: 0, hostKey: prompt }
 
 /** An in-memory stand-in for the Rust commands: a queue whose files turn `uploaded` when the files are sent. */
-function fakeBackend(overrides: { prepare?: PrepareReport; start?: UploadReport } = {}) {
+function fakeBackend(overrides: { prepare?: PrepareReport; start?: UploadReport; firstStart?: UploadReport } = {}) {
+  let firstStart = overrides.firstStart
   let files: QueueFile[] = ['a.jpg', 'b.jpg'].map((name) => ({ path: `/r/${name}`, filename: name, status: 'pending', size: 2048, error: null }))
   const calls: string[] = []
   const submitted: SubmittedReport = { count: 2 }
@@ -35,6 +46,11 @@ function fakeBackend(overrides: { prepare?: PrepareReport; start?: UploadReport 
       case 'upload_prepare':
         return overrides.prepare ?? prepared
       case 'upload_start':
+        if (firstStart) {
+          const report = firstStart
+          firstStart = undefined
+          return report
+        }
         if (!overrides.start || overrides.start.uploaded > 0) {
           files = files.map((file) => ({ ...file, status: 'uploaded' }))
           // like the Rust side: a progress event per finished file, which makes the page re-read the queue
@@ -59,6 +75,7 @@ const button = (name: string) => screen.getByRole('button', { name })
 beforeEach(() => {
   invoke.mockReset()
   ask.mockReset()
+  message.mockReset()
   listeners.clear()
 })
 afterEach(cleanup)
@@ -144,6 +161,87 @@ describe('Upload page', () => {
     await user.click(button('Отметить отправленным'))
     expect(await screen.findByText('Отмечено отправленными: 2')).toBeTruthy()
     expect(invoke).toHaveBeenCalledWith('upload_mark_submitted')
+  })
+})
+
+describe('Upload page and the server key', () => {
+  const startUpload = async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Загрузить'))
+  }
+  const disabled = (name: string) => (button(name) as HTMLButtonElement).disabled
+
+  test('waits for the answer with pause off, then stores the key and uploads', async () => {
+    const backend = fakeBackend({ firstStart: unsent })
+    let answer: (pressed: string) => void = () => undefined
+    message.mockReturnValue(new Promise<string>((resolve) => (answer = resolve)))
+    await startUpload()
+
+    await waitFor(() => expect(message).toHaveBeenCalledTimes(1))
+    expect(message.mock.calls[0][0]).toContain('SHA256:new')
+    await waitFor(() => expect(disabled('Пауза')).toBe(true))
+    expect(disabled('Загрузить')).toBe(true)
+    expect(screen.queryByText('Загружается')).toBeNull()
+    expect(invoke).not.toHaveBeenCalledWith('trust_sftp_host_key', expect.anything())
+
+    answer('Принять ключ')
+
+    expect(await screen.findByText('Загружено: 2 из 2, ошибок: 0')).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('trust_sftp_host_key', { host: 'sftp.example.com', port: 22, fingerprint: 'SHA256:new' })
+    expect(backend.calls()).toEqual(['upload_prepare', 'upload_start', 'upload_start'])
+  })
+
+  test('a pause pressed while connecting still asks about the key but does not upload', async () => {
+    const backend = fakeBackend()
+    const answerCommands = invoke.getMockImplementation()!
+    let connected: (report: UploadReport) => void = () => undefined
+    let starts = 0
+    invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command !== 'upload_start' || (starts += 1) > 1) return answerCommands(command, args)
+      return new Promise<UploadReport>((resolve) => (connected = resolve))
+    })
+    message.mockResolvedValue('Принять ключ')
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Загрузить'))
+    await waitFor(() => expect(starts).toBe(1))
+
+    await user.click(button('Пауза'))
+    connected(unsent)
+
+    expect(await screen.findByText('Загрузка приостановлена')).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('trust_sftp_host_key', expect.anything())
+    expect(starts).toBe(1)
+    expect(disabled('Загрузить')).toBe(false)
+
+    // the pause belongs to that run only
+    await user.click(button('Загрузить'))
+    expect(await screen.findByText('Загружено: 2 из 2, ошибок: 0')).toBeTruthy()
+    expect(backend.calls()).toContain('upload_start')
+  })
+
+  test('a declined key stores nothing, says nothing was sent and leaves the files queued', async () => {
+    const backend = fakeBackend({ firstStart: unsent })
+    message.mockResolvedValue('Не принимать')
+    await startUpload()
+
+    expect(await screen.findByText('Ничего не отправлено: ключ сервера не принят.')).toBeTruthy()
+    expect(backend.calls()).toEqual(['upload_prepare', 'upload_start'])
+    expect(invoke).not.toHaveBeenCalledWith('trust_sftp_host_key', expect.anything())
+    expect(disabled('Загрузить')).toBe(false)
+    expect(disabled('Пауза')).toBe(true)
+  })
+
+  test('a changed key is shown with both fingerprints', async () => {
+    fakeBackend({ firstStart: { ...unsent, hostKey: { ...prompt, previousFingerprint: 'SHA256:old' } } })
+    message.mockResolvedValue('Не принимать')
+    await startUpload()
+
+    expect(await screen.findByText(/новый ключ сервера не принят/)).toBeTruthy()
+    expect(message).toHaveBeenCalledWith(expect.stringMatching(/Был: SHA256:old\nСтал: SHA256:new/), expect.objectContaining({ kind: 'error' }))
   })
 })
 

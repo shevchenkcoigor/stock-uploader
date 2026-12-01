@@ -53,11 +53,26 @@ export interface SettingsView {
   defaultDbPath: string
 }
 
+/** An SFTP server key that has to be accepted before the app logs in. */
+export interface HostKeyPrompt {
+  host: string
+  port: number
+  keyType: string
+  fingerprint: string
+  /** Null for a server never seen; otherwise the key accepted earlier, which has changed. */
+  previousFingerprint: string | null
+}
+
+/** Failures other than an unaccepted key reject the command instead. */
+export type SftpCheck = { kind: 'ok'; message: string } | { kind: 'hostKey'; prompt: HostKeyPrompt }
+
 export const settingsApi = {
   get: () => invoke<SettingsView>('get_settings'),
   save: (settings: Settings, password: string | null) => invoke<SettingsView>('save_settings', { settings, password }),
   checkClaude: () => invoke<string>('check_claude'),
-  checkSftp: () => invoke<string>('check_sftp'),
+  checkSftp: () => invoke<SftpCheck>('check_sftp'),
+  trustSftpHostKey: ({ host, port, fingerprint }: HostKeyPrompt) =>
+    invoke<void>('trust_sftp_host_key', { host, port, fingerprint }),
 }
 
 export interface ProblemFile {
@@ -122,6 +137,8 @@ export interface UploadReport {
   error: string | null
   /** Why nothing was sent: the files have no up-to-date prepared copies yet. */
   blocked: string | null
+  /** Why nothing was sent: the server's key has to be accepted first. */
+  hostKey: HostKeyPrompt | null
   stopped: boolean
 }
 

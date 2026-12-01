@@ -6,7 +6,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::core::export::{self, PrepareReport};
-use crate::core::sftp::{self, Login, Uploader};
+use crate::core::sftp::{self, ConnectError, Uploader};
 use crate::core::submit::{self, SubmittedReport};
 use crate::core::upload::{self, UploadReport};
 use crate::core::{backup, state};
@@ -60,14 +60,9 @@ fn run(app: &AppHandle, control: &UploadControl) -> AppResult<UploadReport> {
     backup::protected(&database, || {
         let conn = state::open_db(&database)?;
         // the password is read from the keychain once, and only when there is something to upload
-        let connect = || -> Result<Box<dyn Uploader>, String> {
-            let login = settings::sftp_login().map_err(|error| error.to_string())?;
-            let uploader = sftp::connect(&Login {
-                host: &login.host,
-                port: login.port,
-                user: &login.user,
-                password: &login.password,
-            })?;
+        let connect = || -> Result<Box<dyn Uploader>, ConnectError> {
+            let login = settings::sftp_login().map_err(|error| ConnectError::Failed(error.to_string()))?;
+            let uploader = sftp::connect(&login.as_login(), &settings::host_keys_file())?;
             Ok(Box::new(uploader))
         };
         upload::upload_pending(&conn, connect, &mut emit, &should_stop)

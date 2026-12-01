@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pager } from '../components/Pager'
 import { Thumb } from '../components/Thumb'
 import {
@@ -9,9 +9,11 @@ import {
   type PrepareProgress,
   type QueueFile,
   type UploadProgress,
+  type UploadReport,
 } from '../lib/api'
 import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
+import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
 import {
   STATE_VIEWS,
   fractionOf,
@@ -54,6 +56,10 @@ function Bar({ fraction, label }: { fraction: number; label: string }) {
 export function UploadPage({ active }: PageProps) {
   const [files, setFiles] = useState<QueueFile[]>([])
   const [running, setRunning] = useState(false)
+  // a run waits for the answer about the server's key: nothing is on the wire and there is nothing to pause
+  const [askingKey, setAskingKey] = useState(false)
+  // every command of a run starts unpaused, so the page remembers a pause pressed between two of them
+  const pauseRequested = useRef(false)
   const [current, setCurrent] = useState<Current | null>(null)
   const [doneCount, setDoneCount] = useState(0)
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
@@ -99,6 +105,7 @@ export function UploadPage({ active }: PageProps) {
   // the copies with the title and keywords embedded are made first (a no-op when they are current), then sent
   const run = async () => {
     if (running) return
+    pauseRequested.current = false
     setRunning(true)
     setCurrent(null)
     try {
@@ -108,8 +115,16 @@ export function UploadPage({ active }: PageProps) {
         say(trouble, true)
         return
       }
-      say(KEYCHAIN_NOTICE)
-      const report = await uploadApi.start()
+      const outcome = await withHostKeyConsent(async (): Promise<Attempt<UploadReport>> => {
+        say(KEYCHAIN_NOTICE)
+        const report = await uploadApi.start()
+        return report.hostKey ? { prompt: report.hostKey } : { value: report }
+      }, { onAsking: setAskingKey, isPaused: () => pauseRequested.current })
+      if ('refused' in outcome) {
+        say(outcome.refused, outcome.error)
+        return
+      }
+      const report = outcome.value
       if (report.blocked) {
         say(report.blocked, true)
       } else if (report.error) {
@@ -127,6 +142,11 @@ export function UploadPage({ active }: PageProps) {
       setCurrent(null)
       window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
     }
+  }
+
+  const pause = () => {
+    pauseRequested.current = true
+    void uploadApi.pause()
   }
 
   const markSubmitted = async () => {
@@ -147,7 +167,7 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
-  const rows = useMemo(() => rowsFromQueue(files, running, current), [files, running, current])
+  const rows = useMemo(() => rowsFromQueue(files, running && !askingKey, current), [files, running, askingKey, current])
   const totals = totalsOf(rows)
   const ordered = useMemo(() => sortedRows(rows, sort.field, sort.descending), [rows, sort])
   const shownPage = Math.min(page, Math.max(0, Math.ceil(ordered.length / PAGE_SIZE) - 1))
@@ -172,7 +192,7 @@ export function UploadPage({ active }: PageProps) {
           <button type="button" className={secondary} disabled={running || totals.failed === 0} onClick={() => void run()}>
             Повторить ошибки
           </button>
-          <button type="button" className={secondary} disabled={!running} onClick={() => void uploadApi.pause()}>
+          <button type="button" className={secondary} disabled={!running || askingKey} onClick={pause}>
             Пауза
           </button>
           <button
@@ -264,7 +284,10 @@ export function UploadPage({ active }: PageProps) {
           </p>
         )}
         <div className="flex items-center gap-3">
-          <p aria-live="polite" className={`min-h-4 flex-1 truncate text-xs ${notice?.error ? 'text-danger' : 'text-ink-muted'}`}>
+          <p
+            aria-live="polite"
+            className={`min-h-4 min-w-0 flex-1 text-xs ${notice?.error ? 'select-text break-words text-danger' : 'truncate text-ink-muted'}`}
+          >
             {notice?.text}
           </p>
         </div>

@@ -42,6 +42,7 @@ pub fn run() {
             settings::save_settings,
             checks::check_claude,
             checks::check_sftp,
+            checks::trust_sftp_host_key,
             prefs::get_pref,
             prefs::set_pref,
             scan_cmd::scan_start,

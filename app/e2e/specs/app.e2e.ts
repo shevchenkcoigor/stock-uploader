@@ -3,7 +3,16 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { database, described, flagged, pictureNames, pictures, settingsFile, sftpLogin } from '../environment.ts'
+import {
+  database,
+  described,
+  flagged,
+  hostKeysFile,
+  pictureNames,
+  pictures,
+  settingsFile,
+  sftpLogin,
+} from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 
 const screenshots = resolve(import.meta.dirname, '../artifacts/screenshots')
@@ -29,17 +38,31 @@ const expectText = (text: string) => expect(visiblePage()).toHaveText(expect.str
 const statuses = () => storedFiles().map((file) => file.status)
 
 /** WebDriver cannot press a native dialog, so its request to Rust is answered inside the window. */
-async function agreeToNextDialog() {
-  await browser.execute(() => {
+async function answerNextDialog(answer: 'Yes' | 'Принять ключ' | 'Не принимать') {
+  await browser.execute((reply: string) => {
+    const watched = window as WatchedWindow
+    delete watched.e2eDialog
     const original = window.fetch
     window.fetch = (input, init) => {
       if (!String(input).includes('dialog%7Cmessage')) return original(input, init)
       window.fetch = original
+      watched.e2eDialog = String(init?.body)
       const headers = { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' }
-      return Promise.resolve(new Response(JSON.stringify('Yes'), { headers }))
+      return Promise.resolve(new Response(JSON.stringify(reply), { headers }))
     }
-  })
+  }, answer)
 }
+
+const agreeToNextDialog = () => answerNextDialog('Yes')
+const acceptNextKey = () => answerNextDialog('Принять ключ')
+
+/** What the last answered dialog asked, as the window sent it to Rust. */
+async function dialogRequest() {
+  const body = await browser.execute(() => (window as WatchedWindow).e2eDialog)
+  return JSON.parse(body ?? '{}') as { message?: string; buttons?: unknown }
+}
+
+const dialogText = async () => String((await dialogRequest()).message)
 
 const pictureHashes = () =>
   pictureNames.map((name) => createHash('sha256').update(readFileSync(join(pictures, name))).digest('hex'))
@@ -63,7 +86,7 @@ function storedFiles() {
   }
 }
 
-type WatchedWindow = Window & { e2eErrors?: string[] }
+type WatchedWindow = Window & { e2eErrors?: string[]; e2eDialog?: string }
 
 /** Collects what would otherwise only show in the web inspector: uncaught errors and console errors. */
 async function watchErrors() {
@@ -215,11 +238,39 @@ describe('the app window', () => {
     })
   })
 
+  it('asks about the server key before anything is sent, and sends nothing when declined', async () => {
+    await openPage('3. Загрузка')
+    await answerNextDialog('Не принимать')
+    await button('Загрузить').click()
+    await expectText('Ничего не отправлено: ключ сервера не принят.')
+
+    // the refusal comes first (the default button), accepting is never what Esc or closing reports
+    expect((await dialogRequest()).buttons).toEqual({
+      YesNoCancelCustom: ['Не принимать', 'Принять ключ', 'Отмена'],
+    })
+    const asked = await dialogText()
+    expect(asked).toContain(`127.0.0.1:${server.port}`)
+    expect(asked).toMatch(/SHA256:[A-Za-z0-9+/]{43}/)
+    expect(server.passwords()).toBe(0)
+    expect(server.opened).toHaveLength(0)
+    expect(statuses()).toEqual(['pending', 'pending'])
+    expect(existsSync(hostKeysFile)).toBe(false)
+    await expect(button('Загрузить')).toBeEnabled()
+    await expect(button('Пауза')).toBeDisabled()
+    await screenshot('upload-key-declined')
+  })
+
   it('can pause a running upload, and not start a second one', async () => {
     server.hold()
     await openPage('3. Загрузка')
+    // the key was not stored by the declined run, so it is asked about again
+    await acceptNextKey()
     await button('Загрузить').click()
     await browser.waitUntil(() => server.opened.length === 1)
+    const accepted = Object.entries((JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: object }).hosts)
+    expect(accepted).toHaveLength(1)
+    expect(accepted[0][0]).toBe(`127.0.0.1:${server.port}`)
+    expect(await dialogText()).toContain(String(accepted[0][1]))
     await expect(button('Пауза')).toBeEnabled()
     for (const text of ['Повторить ошибки', 'Загрузить', 'Отметить отправленным']) {
       await expect(button(text)).toBeDisabled()
@@ -254,6 +305,13 @@ describe('the app window', () => {
     await expect(button('Загрузить')).toBeDisabled()
     await expect(button('Отметить отправленным')).toBeEnabled()
     await screenshot('upload-done')
+  })
+
+  it('checks the SFTP login without asking again about the accepted key', async () => {
+    await openPage('Настройки')
+    await button('Проверить SFTP').click()
+    await expectText(`Вход выполнен: ${sftpLogin.user}@127.0.0.1:${server.port}`)
+    await openPage('3. Загрузка')
   })
 
   it('marks the uploaded files as submitted', async () => {

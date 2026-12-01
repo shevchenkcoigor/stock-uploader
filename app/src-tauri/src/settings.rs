@@ -1,5 +1,9 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
+use crate::core::host_keys;
+use crate::core::sftp::Login;
 use crate::error::{AppError, AppResult};
 use crate::prefs::{self, PrefMap};
 use crate::secrets;
@@ -152,6 +156,18 @@ pub struct SftpLogin {
     pub port: u16,
     pub user: String,
     pub password: String,
+}
+
+impl SftpLogin {
+    pub fn as_login(&self) -> Login<'_> {
+        Login { host: &self.host, port: self.port, user: &self.user, password: &self.password }
+    }
+}
+
+/// Where the accepted SFTP server keys are kept: always the data folder of the current name. [`prefs::data_dir`]
+/// is the old one while its data is not copied, and the copy does not take this file along.
+pub fn host_keys_file() -> PathBuf {
+    prefs::new_data_dir().join(host_keys::FILE_NAME)
 }
 
 pub fn sftp_login() -> AppResult<SftpLogin> {

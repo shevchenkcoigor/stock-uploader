@@ -1,15 +1,16 @@
 //! The "Проверить" buttons: Claude Code is installed and runs, the SFTP login works.
 
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use ssh2::Session;
+use serde::Serialize;
 
 use crate::core::env;
+use crate::core::host_keys::{self, HostKeyPrompt};
+use crate::core::sftp::{self, ConnectError};
 use crate::error::{AppError, AppResult};
-use crate::settings::{claude_path_setting, sftp_login};
+use crate::settings::{claude_path_setting, host_keys_file, sftp_login};
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
 const CLAUDE_ENV: &str = "STOCK_CLAUDE_PATH";
@@ -86,25 +87,72 @@ fn run_check_claude() -> AppResult<String> {
     Ok(format!("Claude найден: {}\nВерсия: {}", found.display(), String::from_utf8_lossy(&output.stdout).trim()))
 }
 
+/// The outcome of "Проверить SFTP" that is not an error.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SftpCheck {
+    Ok {
+        message: String,
+    },
+    /// The user has to accept the server's key before the password is sent.
+    HostKey {
+        prompt: HostKeyPrompt,
+    },
+}
+
 #[tauri::command]
-pub async fn check_sftp() -> AppResult<String> {
+pub async fn check_sftp() -> AppResult<SftpCheck> {
     tauri::async_runtime::spawn_blocking(run_check_sftp).await.map_err(|error| AppError::Check(error.to_string()))?
 }
 
 /// Connects and logs in without transferring anything.
-fn run_check_sftp() -> AppResult<String> {
+fn run_check_sftp() -> AppResult<SftpCheck> {
     let login = sftp_login()?;
-    let fail = |step: &str, error: &dyn std::fmt::Display| AppError::Check(format!("{step}: {error}"));
-    let address = (login.host.as_str(), login.port)
-        .to_socket_addrs()
-        .map_err(|error| fail("Не удалось найти сервер", &error))?
-        .next()
-        .ok_or_else(|| AppError::Check("Не удалось найти сервер".into()))?;
-    let tcp = TcpStream::connect_timeout(&address, NETWORK_TIMEOUT).map_err(|error| fail("Нет соединения", &error))?;
-    let mut session = Session::new().map_err(|error| fail("SSH", &error))?;
-    session.set_timeout(u32::try_from(NETWORK_TIMEOUT.as_millis()).unwrap_or(20_000));
-    session.set_tcp_stream(tcp);
-    session.handshake().map_err(|error| fail("SSH рукопожатие", &error))?;
-    session.userauth_password(&login.user, &login.password).map_err(|error| fail("Вход не выполнен", &error))?;
-    Ok(format!("Вход выполнен: {}@{}:{}", login.user, login.host, login.port))
+    match sftp::log_in(&login.as_login(), &host_keys_file(), NETWORK_TIMEOUT) {
+        Ok(_session) => Ok(SftpCheck::Ok {
+            message: format!("Вход выполнен: {}@{}:{}", login.user, login.host, login.port),
+        }),
+        Err(ConnectError::HostKey(prompt)) => Ok(SftpCheck::HostKey { prompt }),
+        Err(ConnectError::Failed(error)) => Err(AppError::Check(capitalized(&error))),
+    }
+}
+
+/// Remembers the server key the user was shown and accepted; the next connection is verified against it.
+#[tauri::command]
+pub fn trust_sftp_host_key(host: String, port: u16, fingerprint: String) -> AppResult<()> {
+    host_keys::trust(&host_keys_file(), &host, port, &fingerprint).map_err(|error| AppError::Check(capitalized(&error)))
+}
+
+/// The core's messages continue a sentence; shown alone they start one.
+fn capitalized(text: &str) -> String {
+    let mut rest = text.chars();
+    rest.next().map(|first| first.to_uppercase().chain(rest).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_result_is_tagged_for_the_window() {
+        let ok = SftpCheck::Ok { message: "m".into() };
+        assert_eq!(serde_json::to_value(ok).unwrap(), serde_json::json!({ "kind": "ok", "message": "m" }));
+
+        let prompt = HostKeyPrompt {
+            host: "h".into(),
+            port: 22,
+            key_type: "ssh-rsa".into(),
+            fingerprint: "SHA256:new".into(),
+            previous_fingerprint: Some("SHA256:old".into()),
+        };
+        let asked = serde_json::to_value(SftpCheck::HostKey { prompt }).unwrap();
+        assert_eq!(asked["kind"], "hostKey");
+        assert_eq!(asked["prompt"]["previousFingerprint"], "SHA256:old");
+    }
+
+    #[test]
+    fn a_message_shown_alone_starts_with_a_capital() {
+        assert_eq!(capitalized("нет соединения: x"), "Нет соединения: x");
+        assert_eq!(capitalized(""), "");
+    }
 }

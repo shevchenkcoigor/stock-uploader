@@ -21,7 +21,7 @@ export function CheckButton({ label, run, beforeRun }: Props) {
       if (!(await beforeRun())) return
       setOutcome({ ok: true, text: await run() })
     } catch (reason) {
-      setOutcome({ ok: false, text: String(reason) })
+      setOutcome({ ok: false, text: reason instanceof Error ? reason.message : String(reason) })
     } finally {
       setBusy(false)
     }

@@ -5,7 +5,8 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 
 use super::export::{ExportReadiness, export_readiness, readiness_text};
-use super::sftp::Uploader;
+use super::host_keys::HostKeyPrompt;
+use super::sftp::{ConnectError, Uploader};
 use super::state;
 use crate::error::AppResult;
 
@@ -19,6 +20,8 @@ pub struct UploadReport {
     pub error: Option<String>,
     /// Why nothing was sent: the files have no up-to-date copies with embedded metadata yet.
     pub blocked: Option<String>,
+    /// Why nothing was sent: the user has to accept the server's key first.
+    pub host_key: Option<HostKeyPrompt>,
     pub stopped: bool,
 }
 
@@ -37,7 +40,7 @@ pub struct UploadProgress {
 /// Uploads every pending file; uploaded and submitted ones are skipped. `connect` is called only when there is something to send.
 pub fn upload_pending(
     conn: &Connection,
-    connect: impl FnOnce() -> Result<Box<dyn Uploader>, String>,
+    connect: impl FnOnce() -> Result<Box<dyn Uploader>, ConnectError>,
     on_progress: &mut dyn FnMut(UploadProgress),
     should_stop: &dyn Fn() -> bool,
 ) -> AppResult<UploadReport> {
@@ -57,7 +60,8 @@ pub fn upload_pending(
     state::log_event(conn, "upload", &format!("started, {total} files"), "info", None)?;
     let mut uploader = match connect() {
         Ok(uploader) => uploader,
-        Err(error) => return fail_run(conn, report, &error),
+        Err(ConnectError::Failed(error)) => return fail_run(conn, report, &error),
+        Err(ConnectError::HostKey(prompt)) => return ask_about_host_key(conn, report, prompt),
     };
     let mut errors: HashMap<String, String> = HashMap::new();
     let mut done = 0;
@@ -120,6 +124,20 @@ fn fail_run(conn: &Connection, mut report: UploadReport, error: &str) -> AppResu
     let message = format!("cannot upload: {error}");
     state::log_event(conn, "upload", &message, "error", None)?;
     report.error = Some(message);
+    Ok(report)
+}
+
+/// The server's key is not accepted: nothing was sent, and the report carries the question for the user.
+fn ask_about_host_key(conn: &Connection, mut report: UploadReport, prompt: HostKeyPrompt) -> AppResult<UploadReport> {
+    let HostKeyPrompt { host, port, fingerprint, .. } = &prompt;
+    let (message, level) = match &prompt.previous_fingerprint {
+        None => (format!("not sent, unknown host key of {host}:{port}: {fingerprint}"), "warning"),
+        Some(previous) => {
+            (format!("not sent, host key of {host}:{port} changed from {previous} to {fingerprint}"), "error")
+        }
+    };
+    state::log_event(conn, "upload", &message, level, None)?;
+    report.host_key = Some(prompt);
     Ok(report)
 }
 
@@ -215,7 +233,7 @@ mod tests {
     #[test]
     fn files_without_current_copies_is_not_uploaded() {
         let (_dir, conn) = setup(2);
-        let never = || -> Result<Box<dyn Uploader>, String> { panic!("must not connect") };
+        let never = || -> Result<Box<dyn Uploader>, ConnectError> { panic!("must not connect") };
 
         // a title changed after the copies were made: they are stale
         conn.execute("UPDATE files SET title = 'Edited later Generative AI' WHERE filename = 'p0.jpg'", []).unwrap();
@@ -236,11 +254,36 @@ mod tests {
     #[test]
     fn a_connection_failure_ends_the_run_and_leaves_everything_pending() {
         let (_dir, conn) = setup(2);
-        let report =
-            upload_pending(&conn, || Err("вход не выполнен: bad password".to_string()), &mut |_| {}, &|| false)
-                .unwrap();
+        let refused = || Err(ConnectError::Failed("вход не выполнен: bad password".to_string()));
+        let report = upload_pending(&conn, refused, &mut |_| {}, &|| false).unwrap();
         assert_eq!(report.error.as_deref(), Some("cannot upload: вход не выполнен: bad password"));
         assert!(statuses(&conn).iter().all(|(status, _)| status == "pending"));
+    }
+
+    #[test]
+    fn an_unaccepted_host_key_is_reported_and_nothing_is_sent() {
+        let (_dir, conn) = setup(2);
+        for (previous, level, words) in [(None, "warning", "unknown"), (Some("SHA256:old"), "error", "changed")] {
+            let prompt = HostKeyPrompt {
+                host: "sftp.example.com".to_string(),
+                port: 22,
+                key_type: "ssh-rsa".to_string(),
+                fingerprint: "SHA256:new".to_string(),
+                previous_fingerprint: previous.map(String::from),
+            };
+            let asked = prompt.clone();
+            let report = upload_pending(&conn, || Err(ConnectError::HostKey(asked)), &mut |_| {}, &|| false).unwrap();
+            assert_eq!(report.host_key, Some(prompt));
+            assert_eq!((report.total, report.uploaded, report.error, report.blocked), (2, 0, None, None));
+            assert!(statuses(&conn).iter().all(|(status, error)| status == "pending" && error.is_none()));
+            let (message, logged): (String, String) = conn
+                .query_row("SELECT message, level FROM events ORDER BY id DESC LIMIT 1", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(logged, level);
+            assert!(message.contains(words) && message.contains("SHA256:new"), "{message}");
+        }
     }
 
     #[test]

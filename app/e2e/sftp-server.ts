@@ -15,6 +15,8 @@ export interface SftpServer {
   files: Map<string, Buffer>
   /** The remote name of every upload that was started, in order. */
   opened: string[]
+  /** How many times a client sent a password. */
+  passwords(): number
   /** Uploads started from now on wait until `release`. */
   hold(): void
   release(): void
@@ -26,6 +28,7 @@ export async function startSftpServer(): Promise<SftpServer> {
   const opened: string[] = []
   const clients = new Set<Connection>()
   let held: Array<() => void> | null = null
+  let passwords = 0
 
   const serve = (sftp: SFTPWrapper) => {
     const names = new Map<string, string>()
@@ -56,7 +59,7 @@ export async function startSftpServer(): Promise<SftpServer> {
     sftp.on('end', () => sftp.end())
   }
 
-  // a new host key every run: the app does not remember server keys
+  // a new host key every run: the app remembers accepted keys, but each run starts with an empty temporary HOME
   const hostKey = generateKeyPairSync('rsa', {
     modulusLength: KEY_BITS,
     publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
@@ -71,6 +74,7 @@ export async function startSftpServer(): Promise<SftpServer> {
     // the app drops the connection without a goodbye; that is not a test failure
     client.on('error', () => undefined)
     client.on('authentication', (context) => {
+      if (context.method === 'password') passwords += 1
       const known = context.method === 'password' && context.username === sftpLogin.user
       if (known && context.password === sftpLogin.password) context.accept()
       else context.reject(['password'])
@@ -88,6 +92,7 @@ export async function startSftpServer(): Promise<SftpServer> {
     port: (server.address() as AddressInfo).port,
     files,
     opened,
+    passwords: () => passwords,
     hold: () => {
       held = []
     },

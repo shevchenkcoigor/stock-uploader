@@ -14,7 +14,7 @@ use super::caption_run::{CaptionOptions, caption_files};
 use super::embed::{EmbedMeta, read_embedded, verify_embedded};
 use super::export::prepare_pending;
 use super::scan::{find_images, scan};
-use super::sftp::Uploader;
+use super::sftp::{ConnectError, Uploader};
 use super::state;
 use super::submit::mark_submitted;
 use super::upload::upload_pending;
@@ -108,7 +108,7 @@ fn scanned_and_captioned() -> Env {
     Env { export_dir: dir.path().join("export"), _dir: dir, conn, sources }
 }
 
-fn connect_to(server: &Arc<Mutex<Server>>) -> impl FnOnce() -> Result<Box<dyn Uploader>, String> {
+fn connect_to(server: &Arc<Mutex<Server>>) -> impl FnOnce() -> Result<Box<dyn Uploader>, ConnectError> {
     let server = Arc::clone(server);
     move || Ok(Box::new(MemorySftp(server)) as Box<dyn Uploader>)
 }
