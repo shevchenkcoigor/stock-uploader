@@ -1,5 +1,9 @@
 //! The remembered SFTP server keys: a small JSON file, one SHA-256 fingerprint per host and port. The key of a
-//! server seen for the first time is stored without asking; a changed one only when the user accepts it.
+//! server seen for the first time is stored without asking, unless a key is pinned for it. A key other than the
+//! expected one (stored, or else pinned) is stored only when the user accepts it.
+//!
+//! Adobe's key is pinned: known in advance. A stored entry takes precedence, so a rotated key the user has
+//! accepted keeps working.
 //!
 //! Anything that cannot be read as such a file is an error, never an empty list: the app then connects
 //! nowhere and leaves the file for the user to look at.
@@ -16,6 +20,11 @@ use serde::{Deserialize, Serialize};
 /// The name of the file in the app's data folder.
 pub const FILE_NAME: &str = "sftp_hosts.json";
 
+/// Adobe Stock's server and its RSA key, as `ssh-keyscan` showed it on 2026-12-01 from two networks (Adobe's own
+/// published value was not found). After a rotation users are asked to accept the new key until this is updated.
+const PINNED_ENTRY: &str = "sftp.contributor.adobestock.com:22";
+const PINNED_FINGERPRINT: &str = "SHA256:He3/iar+1trnBj2W47D2vfNZTYIMOdkXylfaKnrnOQc";
+
 const PREFIX: &str = "SHA256:";
 const SHA256_BYTES: usize = 32;
 
@@ -28,7 +37,7 @@ pub struct HostKey {
     pub fingerprint: String,
 }
 
-/// A server's key has changed: what the user is asked to accept before the app logs in.
+/// A server's key is not the expected one: what the user is asked to accept before the app logs in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostKeyPrompt {
@@ -36,7 +45,7 @@ pub struct HostKeyPrompt {
     pub port: u16,
     pub key_type: String,
     pub fingerprint: String,
-    /// The fingerprint remembered earlier.
+    /// The fingerprint remembered earlier, or the pinned one when nothing is stored yet.
     pub previous_fingerprint: String,
 }
 
@@ -55,14 +64,14 @@ pub enum Verdict {
     Known,
     /// There was none for this host and port; this one is now stored.
     Remembered(RememberedKey),
-    /// Another key is stored; the file is left as it is.
+    /// Another key is stored or pinned; the file is left as it is.
     Changed(HostKeyPrompt),
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TrustFile {
-    /// `host:port` (host in lower case) to fingerprint.
+    /// `host:port` (host as [`canonical_host`] writes it) to fingerprint.
     hosts: BTreeMap<String, String>,
 }
 
@@ -77,8 +86,13 @@ fn is_fingerprint(text: &str) -> bool {
         .is_some_and(|digest| digest.len() == SHA256_BYTES)
 }
 
+/// One spelling for all the ways to write the same server name: DNS ignores case and a trailing dot.
+fn canonical_host(host: &str) -> String {
+    host.trim_start().trim_end_matches(|c: char| c == '.' || c.is_whitespace()).to_lowercase()
+}
+
 fn entry_name(host: &str, port: u16) -> String {
-    format!("{}:{port}", host.to_lowercase())
+    format!("{}:{port}", canonical_host(host))
 }
 
 fn load(file: &Path) -> Result<TrustFile, String> {
@@ -95,9 +109,13 @@ fn load(file: &Path) -> Result<TrustFile, String> {
         )
     };
     let trusted: TrustFile = serde_json::from_str(&text).map_err(|error| damaged(&error.to_string()))?;
-    // lookups use the lower case name: an entry written otherwise would be passed over and replaced by a new one
-    if trusted.hosts.keys().any(|name| *name != name.to_lowercase()) {
-        return Err(damaged("имя сервера должно быть записано строчными буквами"));
+    // lookups use the canonical name: an entry written otherwise would be passed over and replaced by a new one
+    let canonical = |name: &String| {
+        let host = name.rsplit_once(':').map_or(name.as_str(), |(host, _)| host);
+        host == canonical_host(host)
+    };
+    if !trusted.hosts.keys().all(canonical) {
+        return Err(damaged("имя сервера должно быть записано строчными буквами, без пробелов и точки в конце"));
     }
     if !trusted.hosts.values().all(|value| is_fingerprint(value)) {
         return Err(damaged("неверный отпечаток"));
@@ -105,7 +123,8 @@ fn load(file: &Path) -> Result<TrustFile, String> {
     Ok(trusted)
 }
 
-/// Compares the server's key with the remembered one and stores it when there is none for this host and port.
+/// Compares the server's key with the remembered one. When there is none for this host and port, stores it,
+/// unless another key is pinned for them.
 ///
 /// # Errors
 /// The file exists but cannot be read or is damaged (it is then left as it is), or a first key cannot be stored.
@@ -125,9 +144,16 @@ fn remember_if_absent(file: &Path, host: &str, port: u16, key: &HostKey) -> Resu
     if let Some(previous) = trusted.hosts.remove(&entry_name(host, port)) {
         return Ok(compare(previous, host, port, key));
     }
+    if let Some(pinned) = pinned_fingerprint(host, port).filter(|pinned| *pinned != key.fingerprint) {
+        return Ok(compare(pinned.to_string(), host, port, key));
+    }
     trusted.hosts.insert(entry_name(host, port), key.fingerprint.clone());
     write(file, &trusted).map_err(|error| not_saved(file, &error))?;
     Ok(Verdict::Remembered(RememberedKey { host: host.to_string(), port, fingerprint: key.fingerprint.clone() }))
+}
+
+fn pinned_fingerprint(host: &str, port: u16) -> Option<&'static str> {
+    (entry_name(host, port) == PINNED_ENTRY).then_some(PINNED_FINGERPRINT)
 }
 
 fn compare(previous: String, host: &str, port: u16, key: &HostKey) -> Verdict {
@@ -157,7 +183,7 @@ pub fn trust(file: &Path, host: &str, port: u16, fingerprint: &str) -> Result<()
 }
 
 fn validate(host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
-    if host.trim().is_empty() || port == 0 {
+    if canonical_host(host).is_empty() || port == 0 {
         return Err("не указан сервер или порт".to_string());
     }
     if !is_fingerprint(fingerprint) {
@@ -237,6 +263,79 @@ mod tests {
             Verdict::Changed(prompt) => prompt,
             other => panic!("expected a changed key, got {other:?}"),
         }
+    }
+
+    const ADOBE: &str = "sftp.contributor.adobestock.com";
+
+    fn adobe_key() -> HostKey {
+        HostKey { key_type: "ssh-rsa", fingerprint: PINNED_FINGERPRINT.to_string() }
+    }
+
+    /// Ways to write [`ADOBE`] that reach the same server.
+    const ADOBE_SPELLINGS: [&str; 5] = [
+        ADOBE,
+        "SFTP.Contributor.AdobeStock.COM",
+        "sftp.contributor.adobestock.com.",
+        " \tsftp.contributor.adobestock.com\n",
+        " Sftp.contributor.adobestock.com . ",
+    ];
+
+    #[test]
+    fn the_pinned_key_is_remembered_like_any_first_key() {
+        assert!(is_fingerprint(PINNED_FINGERPRINT));
+        for host in ADOBE_SPELLINGS {
+            let (_dir, file) = temp_file();
+            let remembered = RememberedKey { host: host.into(), port: 22, fingerprint: PINNED_FINGERPRINT.into() };
+            assert_eq!(check_or_remember(&file, host, 22, &adobe_key()).unwrap(), Verdict::Remembered(remembered));
+            assert_eq!(check_or_remember(&file, ADOBE, 22, &adobe_key()).unwrap(), Verdict::Known);
+        }
+    }
+
+    #[test]
+    fn another_key_for_the_pinned_server_is_refused_and_not_stored() {
+        let (_dir, file) = temp_file();
+        trust(&file, "example.com", 22, &key(1).fingerprint).unwrap();
+        let saved = fs::read(&file).unwrap();
+        for host in ADOBE_SPELLINGS {
+            let prompt = changed(&file, host, 22, &key(2));
+            assert_eq!(prompt.previous_fingerprint, PINNED_FINGERPRINT, "{host:?}");
+            assert_eq!(prompt.fingerprint, key(2).fingerprint);
+            assert_eq!(prompt.host, host);
+        }
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+
+    #[test]
+    fn an_accepted_key_takes_precedence_over_the_pin() {
+        for accepted_as in ADOBE_SPELLINGS {
+            let (_dir, file) = temp_file();
+            trust(&file, accepted_as, 22, &key(2).fingerprint).unwrap();
+            for host in ADOBE_SPELLINGS {
+                assert_eq!(check_or_remember(&file, host, 22, &key(2)).unwrap(), Verdict::Known, "{host:?}");
+            }
+            // the pinned key is now the changed one
+            assert_eq!(changed(&file, ADOBE, 22, &adobe_key()).previous_fingerprint, key(2).fingerprint);
+        }
+    }
+
+    #[test]
+    fn only_that_host_and_port_are_pinned() {
+        let (_dir, file) = temp_file();
+        for (host, port) in [(ADOBE, 2222), ("contributor.adobestock.com", 22), ("example.com", 22)] {
+            let verdict = check_or_remember(&file, host, port, &key(2)).unwrap();
+            assert!(matches!(verdict, Verdict::Remembered(_)), "{host}:{port}: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_replaced_by_the_pinned_key() {
+        let (_dir, file) = temp_file();
+        fs::create_dir_all(folder(&file)).unwrap();
+        fs::write(&file, "not json").unwrap();
+        for host_key in [adobe_key(), key(2)] {
+            assert!(check_or_remember(&file, ADOBE, 22, &host_key).unwrap_err().contains("повреждён"));
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
     }
 
     #[test]
@@ -338,17 +437,19 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_capitals_is_refused_not_passed_over() {
+    fn a_name_written_otherwise_is_refused_not_passed_over() {
         let (_dir, file) = temp_file();
         fs::create_dir_all(folder(&file)).unwrap();
-        let edited = format!(r#"{{"hosts": {{"SFTP.Example.com:22": "{}"}}}}"#, key(1).fingerprint);
-        fs::write(&file, &edited).unwrap();
-        for host in ["sftp.example.com", "SFTP.Example.com"] {
-            let error = check_or_remember(&file, host, 22, &key(2)).unwrap_err();
-            assert!(error.contains("строчными"), "{error}");
-            assert!(trust(&file, host, 22, &key(2).fingerprint).is_err());
+        for name in ["SFTP.Example.com", "sftp.example.com.", " sftp.example.com", "sftp.example.com "] {
+            let edited = format!(r#"{{"hosts": {{"{name}:22": "{}"}}}}"#, key(1).fingerprint);
+            fs::write(&file, &edited).unwrap();
+            for host in ["sftp.example.com", name] {
+                let error = check_or_remember(&file, host, 22, &key(2)).unwrap_err();
+                assert!(error.contains("строчными"), "{name:?}: {error}");
+                assert!(trust(&file, host, 22, &key(2).fingerprint).is_err());
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap(), edited);
         }
-        assert_eq!(fs::read_to_string(&file).unwrap(), edited);
     }
 
     #[test]
@@ -384,6 +485,7 @@ mod tests {
             assert!(trust(&file, "example.com", 22, bad).is_err(), "{bad}");
         }
         assert!(trust(&file, " ", 22, &good).is_err());
+        assert!(trust(&file, " . ", 22, &good).is_err());
         assert!(trust(&file, "example.com", 0, &good).is_err());
         assert!(!file.exists());
     }

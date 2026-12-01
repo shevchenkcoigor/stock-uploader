@@ -228,7 +228,7 @@ describe('Upload page and the server key', () => {
     message.mockResolvedValue('Не принимать')
     await startUpload()
 
-    expect(await screen.findByText('Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.')).toBeTruthy()
+    expect(await screen.findByText('Ничего не отправлено: полученный ключ сервера не принят, ожидаемый ключ не изменён.')).toBeTruthy()
     expect(backend.calls()).toEqual(['upload_prepare', 'upload_start'])
     expect(invoke).not.toHaveBeenCalledWith('trust_sftp_host_key', expect.anything())
     expect(disabled('Загрузить')).toBe(false)
@@ -240,8 +240,8 @@ describe('Upload page and the server key', () => {
     message.mockResolvedValue('Не принимать')
     await startUpload()
 
-    expect(await screen.findByText(/новый ключ сервера не принят/)).toBeTruthy()
-    expect(message).toHaveBeenCalledWith(expect.stringMatching(/Был: SHA256:old\nСтал: SHA256:new/), expect.objectContaining({ kind: 'error' }))
+    expect(await screen.findByText(/полученный ключ сервера не принят/)).toBeTruthy()
+    expect(message).toHaveBeenCalledWith(expect.stringMatching(/Ожидался: SHA256:old\nПолучен: SHA256:new/), expect.objectContaining({ kind: 'error' }))
   })
 })
 

@@ -279,7 +279,7 @@ describe('the app window', () => {
     await openPage('3. Загрузка')
     await answerNextDialog('Не принимать')
     await button('Загрузить').click()
-    await expectText('Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.')
+    await expectText('Ничего не отправлено: полученный ключ сервера не принят, ожидаемый ключ не изменён.')
 
     // the refusal comes first (the default button), accepting is never what Esc or closing reports
     expect((await dialogRequest()).buttons).toEqual({
@@ -287,8 +287,8 @@ describe('the app window', () => {
     })
     const asked = await dialogText()
     expect(asked).toContain(address())
-    expect(asked).toContain(`Был: ${OTHER_FINGERPRINT}`)
-    expect(asked).toContain(`Стал: ${server.fingerprint}`)
+    expect(asked).toContain(`Ожидался: ${OTHER_FINGERPRINT}`)
+    expect(asked).toContain(`Получен: ${server.fingerprint}`)
     expect(server.passwords()).toBe(passwords)
     expect(server.opened).toHaveLength(0)
     expect(statuses()).toEqual(['pending', 'pending'])
@@ -305,7 +305,7 @@ describe('the app window', () => {
     await acceptNextKey()
     await button('Загрузить').click()
     await browser.waitUntil(() => server.opened.length === 1)
-    expect(await dialogText()).toContain(`Стал: ${server.fingerprint}`)
+    expect(await dialogText()).toContain(`Получен: ${server.fingerprint}`)
     expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
     await expect(button('Пауза')).toBeEnabled()
     for (const text of ['Повторить ошибки', 'Загрузить', 'Отметить отправленным']) {

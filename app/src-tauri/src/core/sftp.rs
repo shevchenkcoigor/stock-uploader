@@ -1,7 +1,7 @@
 //! SFTP upload to Adobe Stock, over `ssh2`.
 //!
-//! Before the password is sent, the server's host key is compared with the remembered one, or stored if it is the
-//! first ([`host_keys`]).
+//! Before the password is sent, the server's host key is compared with the remembered or pinned one, or stored if
+//! it is the first ([`host_keys`]).
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -37,7 +37,7 @@ pub struct SftpUploader {
 /// Why there is no logged-in connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectError {
-    /// The server's key has changed; the password was not sent.
+    /// The server's key is not the remembered or pinned one; the password was not sent.
     HostKey(HostKeyPrompt),
     /// The failed step and its reason.
     Failed(String),
@@ -73,7 +73,7 @@ fn key_type_name(kind: HostKeyType) -> &'static str {
     }
 }
 
-/// Sends the password only once the server's key is the remembered one; a first key is stored before that.
+/// Sends the password only once the server's key is the stored one; a first key is stored before that.
 fn verify_then_log_in(
     session: &impl Handshaken,
     login: &Login,
@@ -99,7 +99,8 @@ fn verify_then_log_in(
 /// the server was seen for the first time, even if the login then fails.
 ///
 /// # Errors
-/// [`ConnectError::HostKey`] for a changed key the user has not accepted, otherwise the step that failed.
+/// [`ConnectError::HostKey`] for a changed or unpinned key the user has not accepted, otherwise the step that
+/// failed.
 pub fn log_in(
     login: &Login,
     trust_file: &Path,
@@ -250,6 +251,18 @@ mod tests {
         assert_eq!(remembered, []);
         assert_eq!(changed.logins.get(), 0);
         assert_eq!(std::fs::read(&file).unwrap(), saved);
+    }
+
+    #[test]
+    fn the_first_connection_to_adobe_with_another_key_never_gets_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(host_keys::FILE_NAME);
+        let adobe = Login { host: "sftp.contributor.adobestock.com", ..LOGIN };
+        let impostor = server(2);
+        let outcome = verify_then_log_in(&impostor, &adobe, &file, &mut |key| panic!("remembered {key:?}"));
+        assert!(matches!(&outcome, Err(ConnectError::HostKey(_))), "{outcome:?}");
+        assert_eq!(impostor.logins.get(), 0);
+        assert!(!file.exists());
     }
 
     #[test]

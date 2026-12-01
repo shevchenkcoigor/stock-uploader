@@ -20,7 +20,7 @@ pub struct UploadReport {
     pub error: Option<String>,
     /// Why nothing was sent: the files have no up-to-date copies with embedded metadata yet.
     pub blocked: Option<String>,
-    /// Why nothing was sent: the server's key has changed and the user has to accept it first.
+    /// Why nothing was sent: the server's key is not the expected one and the user has to accept it first.
     pub host_key: Option<HostKeyPrompt>,
     pub stopped: bool,
 }
@@ -69,7 +69,7 @@ pub fn upload_pending(
     let mut uploader = match connected {
         Ok(uploader) => uploader,
         Err(ConnectError::Failed(error)) => return fail_run(conn, report, &error),
-        Err(ConnectError::HostKey(prompt)) => return report_changed_host_key(conn, report, prompt),
+        Err(ConnectError::HostKey(prompt)) => return report_unexpected_host_key(conn, report, prompt),
     };
     let mut errors: HashMap<String, String> = HashMap::new();
     let mut done = 0;
@@ -135,14 +135,14 @@ fn fail_run(conn: &Connection, mut report: UploadReport, error: &str) -> AppResu
     Ok(report)
 }
 
-/// The server's key has changed: nothing was sent, and the report carries the question for the user.
-fn report_changed_host_key(
+/// The server's key is not the expected one: nothing was sent, and the report carries the question for the user.
+fn report_unexpected_host_key(
     conn: &Connection,
     mut report: UploadReport,
     prompt: HostKeyPrompt,
 ) -> AppResult<UploadReport> {
     let HostKeyPrompt { host, port, fingerprint, previous_fingerprint: previous, .. } = &prompt;
-    let message = format!("not sent, host key of {host}:{port} changed from {previous} to {fingerprint}");
+    let message = format!("not sent, unexpected host key of {host}:{port}: expected {previous}, got {fingerprint}");
     state::log_event(conn, "upload", &message, "error", None)?;
     report.host_key = Some(prompt);
     Ok(report)
@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_host_key_is_reported_and_nothing_is_sent() {
+    fn an_unexpected_host_key_is_reported_and_nothing_is_sent() {
         let (_dir, conn) = setup(2);
         let prompt = HostKeyPrompt {
             host: "sftp.example.com".to_string(),
@@ -287,7 +287,10 @@ mod tests {
         assert!(statuses(&conn).iter().all(|(status, error)| status == "pending" && error.is_none()));
         let (message, level) = events(&conn).pop().unwrap();
         assert_eq!(level, "error");
-        assert!(message.contains("changed from SHA256:old to SHA256:new"), "{message}");
+        assert_eq!(
+            message,
+            "not sent, unexpected host key of sftp.example.com:22: expected SHA256:old, got SHA256:new"
+        );
     }
 
     #[test]

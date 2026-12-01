@@ -53,19 +53,19 @@ export interface SettingsView {
   defaultDbPath: string
 }
 
-/** A changed SFTP server key, which has to be accepted before the app logs in. */
+/** An unexpected SFTP server key, which has to be accepted before the app logs in. */
 export interface HostKeyPrompt {
   host: string
   port: number
   keyType: string
   fingerprint: string
-  /** The key remembered for this server earlier. */
+  /** The expected key: the one remembered earlier, or else the one built into the app for Adobe's server. */
   previousFingerprint: string
 }
 
 /**
- * Failures other than a changed key reject the command instead. A server seen for the first time is remembered
- * without asking: the `ok` message, or the rejection if the login then fails, names its fingerprint on a second line.
+ * Failures other than an unexpected key reject the command instead. A first key (for Adobe's server only the
+ * built-in one) is remembered without asking: the `ok` message, or the rejection if the login then fails, names its fingerprint on a second line.
  */
 export type SftpCheck = { kind: 'ok'; message: string } | { kind: 'hostKey'; prompt: HostKeyPrompt }
 

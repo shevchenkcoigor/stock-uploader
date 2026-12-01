@@ -94,7 +94,7 @@ pub enum SftpCheck {
     Ok {
         message: String,
     },
-    /// The server's key has changed: the user has to accept it before the password is sent.
+    /// The server's key is not the expected one: the user has to accept it before the password is sent.
     HostKey {
         prompt: HostKeyPrompt,
     },
@@ -135,7 +135,7 @@ fn with_remembered(message: String, remembered: Option<&RememberedKey>) -> Strin
     }
 }
 
-/// Stores the changed server key the user was shown and accepted; the next connection is verified against it.
+/// Stores the unexpected server key the user was shown and accepted; the next connection is verified against it.
 #[tauri::command]
 pub async fn trust_sftp_host_key(host: String, port: u16, fingerprint: String) -> AppResult<()> {
     // off the UI thread: saving waits for the file lock
