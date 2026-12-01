@@ -6,6 +6,7 @@ mod describe_cmd;
 mod error;
 mod events;
 mod files;
+mod portal_cmd;
 mod prefs;
 mod scan_cmd;
 mod secrets;
@@ -53,6 +54,8 @@ pub fn run() {
             upload_cmd::upload_start,
             upload_cmd::upload_pause,
             upload_cmd::upload_mark_submitted,
+            portal_cmd::portal_open,
+            portal_cmd::portal_fill,
             caption_cmd::caption_models,
             caption_cmd::caption_start,
             caption_cmd::caption_cancel,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { HostKeyPrompt, PrepareReport, QueueFile, SubmittedReport, UploadReport } from '../lib/api'
@@ -81,13 +81,68 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Upload page', () => {
+  test('shows the portal steps live while filling, and disables fictional without generative AI', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    let finish: (value: unknown) => void = () => undefined
+    invoke.mockImplementation((command: string, args?: unknown) =>
+      command === 'portal_fill' ? new Promise((resolve) => (finish = resolve)) : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(screen.getByLabelText('Generative AI'))
+    expect((screen.getByLabelText('Люди и объекты вымышлены') as HTMLInputElement).disabled).toBe(true)
+    await user.click(screen.getByLabelText('Generative AI'))
+    await user.click(button('Заполнить'))
+    await waitFor(() => expect(listeners.has('portal-progress')).toBe(true))
+    act(() => listeners.get('portal-progress')?.({ payload: ['категория: People', 'AI: отмечено'] }))
+    expect(await screen.findByText('категория: People · AI: отмечено')).toBeTruthy()
+    finish({ status: 'done', steps: ['категория: People', 'AI: отмечено', 'готово'] })
+    expect(await screen.findByText('категория: People · AI: отмечено · готово')).toBeTruthy()
+  })
+
+  test('sends fictional false when generative AI is off', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'portal_fill' ? { status: 'done', steps: [] } : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(screen.getByLabelText('Generative AI'))
+    await user.click(button('Заполнить'))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('portal_fill', { category: 'Animals', generativeAi: false, fictional: false, save: false }),
+    )
+  })
+
+  test('fills the selected portal files with the chosen options, without saving, and shows the steps', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'portal_fill' ? { status: 'done', steps: ['категория: People'], args } : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Категория' }), 'People')
+    await user.click(screen.getByLabelText('Люди и объекты вымышлены'))
+    await user.click(button('Заполнить'))
+
+    expect(await screen.findByText('категория: People')).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('portal_fill', { category: 'People', generativeAi: true, fictional: false, save: false })
+  })
+
   test('shows every file and offers only the upload', async () => {
     fakeBackend()
     renderPage()
 
     expect(await screen.findByText('a.jpg')).toBeTruthy()
     expect(screen.getByText('b.jpg')).toBeTruthy()
-    expect(screen.queryByRole('combobox')).toBeNull()
+    // the only select is the portal category one, there is no batch select
+    expect(screen.getAllByRole('combobox').map((item) => item.getAttribute('aria-label'))).toEqual(['Категория'])
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 2. Уже на SFTP, не загружаются повторно: 0')
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
     expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(true)

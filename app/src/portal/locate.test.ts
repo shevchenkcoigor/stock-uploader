@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import FIXTURE from './__fixtures__/uploads-page.html?raw'
+import { locatePortal, preflightPage, preflightPanel } from './locate'
+
+function element(selector: string): Element {
+  const found = document.querySelector(selector)
+  if (!found) throw new Error(`fixture has no ${selector}`)
+  return found
+}
+
+function setFooter(text: string): void {
+  element('[data-t="asset-sidebar-footer-file-ids"]').textContent = text
+}
+
+describe('portal locators', () => {
+  beforeEach(() => {
+    document.body.innerHTML = FIXTURE
+  })
+
+  it('reads each tile file id from the thumbnail file name, with its selection', () => {
+    const { tiles } = locatePortal(document)
+    expect(tiles.map((tile) => [tile.fileId, tile.selected])).toEqual([
+      ['1000000001', true],
+      ['1000000002', false],
+    ])
+  })
+
+  it('finds Select All by its label text, and the pagination', () => {
+    const { selectAll, pagination } = locatePortal(document)
+    expect(selectAll?.type).toBe('checkbox')
+    expect(pagination).not.toBeNull()
+  })
+
+  it('finds the category select, not the content type one', () => {
+    const { category } = locatePortal(document)
+    expect(category?.select.name).toBe('category')
+    expect(category?.valueFor('People')).toBe('10683')
+    expect(category?.valueFor('Nope')).toBeNull()
+  })
+
+  it('reads the current category from the select value, not the stale selected attribute', () => {
+    const { category } = locatePortal(document)
+    if (!category) throw new Error('no category control')
+    category.select.value = '10683'
+    expect(category.currentValue()).toBe('10683')
+    category.select.value = ''
+    expect(category.currentValue()).toBeNull()
+  })
+
+  it('finds both AI checkboxes while generative AI is checked', () => {
+    const { generativeAi, fictional } = locatePortal(document)
+    expect(generativeAi?.id).toBe('content-tagger-generative-ai-checkbox')
+    expect(fictional?.id).toBe('content-tagger-generative-ai-property-release-checkbox')
+  })
+
+  it('ignores the fictional checkbox while generative AI is unchecked', () => {
+    element('#content-tagger-generative-ai-checkbox').toggleAttribute('checked', false)
+    expect(locatePortal(document).fictional).toBeNull()
+  })
+
+  it('finds the save button and only reports whether submit exists', () => {
+    const found = locatePortal(document)
+    expect(found.saveWork?.disabled).toBe(true)
+    expect(found.hasSubmit).toBe(true)
+  })
+
+  it('parses one file id and its original name, keeping commas in the name', () => {
+    expect(locatePortal(document).fileIds).toEqual({
+      ids: ['1000000001'],
+      originalNames: ['sample_one.jpeg'],
+      unverifiedList: false,
+    })
+    setFooter('File ID(s): 1000000001 - Original name(s): one, two - three.jpeg')
+    expect(locatePortal(document).fileIds?.originalNames).toEqual(['one, two - three.jpeg'])
+  })
+
+  // The format for several files is assumed, not taken from the real portal.
+  it('marks lists for several files as unverified', () => {
+    setFooter('File ID(s): 1000000001, 1000000002 - Original name(s): a.jpeg, b.jpeg')
+    expect(locatePortal(document).fileIds).toEqual({
+      ids: ['1000000001', '1000000002'],
+      originalNames: ['a.jpeg', 'b.jpeg'],
+      unverifiedList: true,
+    })
+  })
+
+  it('gives no file ids when the text is unknown or names cannot be paired with ids', () => {
+    setFooter('File ID(s): 1000000001, 1000000002 - Original name(s): a,b.jpeg, c.jpeg')
+    expect(locatePortal(document).fileIds).toBeNull()
+    setFooter('Something else')
+    expect(locatePortal(document).fileIds).toBeNull()
+  })
+
+  it('passes both preflights on the known page', () => {
+    expect(preflightPage(document)).toEqual({ ok: true, missing: [] })
+    expect(preflightPanel(document)).toEqual({ ok: true, missing: [] })
+  })
+
+  it('passes the page preflight when no tile is selected and there is no panel', () => {
+    element('[data-t="content-side-panel"]').remove()
+    expect(preflightPage(document).ok).toBe(true)
+    expect(preflightPanel(document).missing).toEqual([
+      'sidePanel',
+      'category',
+      'generativeAi',
+      'saveWork',
+      'fileIds',
+    ])
+  })
+
+  it('requires the fictional checkbox only while generative AI is checked', () => {
+    element('[data-t="content-tagger-generative-ai-property-release"]').remove()
+    expect(preflightPanel(document).missing).toEqual(['fictional'])
+    element('#content-tagger-generative-ai-checkbox').toggleAttribute('checked', false)
+    expect(preflightPanel(document).ok).toBe(true)
+  })
+
+  it('lists missing page elements and does not throw', () => {
+    document.body.innerHTML = '<div></div>'
+    expect(preflightPage(document)).toEqual({ ok: false, missing: ['tiles', 'selectAll'] })
+  })
+})

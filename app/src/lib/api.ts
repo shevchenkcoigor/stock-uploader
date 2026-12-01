@@ -180,6 +180,21 @@ export const uploadApi = {
   start: () => invoke<UploadReport>('upload_start'),
   pause: () => invoke<void>('upload_pause'),
   markSubmitted: () => invoke<SubmittedReport>('upload_mark_submitted'),
+  openPortal: () => invoke<void>('portal_open'),
+  fillPortal: (options: PortalFillOptions) => invoke<PortalFillResult>('portal_fill', { ...options }),
+}
+
+export interface PortalFillOptions {
+  category: string
+  generativeAi: boolean
+  fictional: boolean
+  save: boolean
+}
+
+export interface PortalFillResult {
+  status: 'done' | 'error'
+  steps: string[]
+  error?: string
 }
 
 export interface SubmittedReport {

@@ -6,11 +6,13 @@ import { Thumb } from '../components/Thumb'
 import {
   filesApi,
   uploadApi,
+  type PortalFillResult,
   type PrepareProgress,
   type QueueFile,
   type UploadProgress,
   type UploadReport,
 } from '../lib/api'
+import { CATEGORY_OPTIONS } from '../lib/categories'
 import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
@@ -64,6 +66,10 @@ export function UploadPage({ active }: PageProps) {
   const [doneCount, setDoneCount] = useState(0)
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
   const [page, setPage] = useState(0)
+  const [fill, setFill] = useState({ category: CATEGORY_OPTIONS[0].name, generativeAi: true, fictional: true })
+  const [filling, setFilling] = useState(false)
+  const [fillSteps, setFillSteps] = useState<string[]>([])
+  const [fillResult, setFillResult] = useState<PortalFillResult | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
 
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
@@ -83,6 +89,11 @@ export function UploadPage({ active }: PageProps) {
   useEffect(() => {
     if (active && !running) loadQueue()
   }, [active, running, loadQueue])
+  useEffect(() => {
+    const unlisten = listen<string[]>('portal-progress', ({ payload }) => setFillSteps(payload))
+    return () => void unlisten.then((stop) => stop())
+  }, [])
+
   // the queue follows every finished file of a run
   useEffect(loadQueue, [loadQueue, doneCount])
 
@@ -141,6 +152,20 @@ export function UploadPage({ active }: PageProps) {
       setRunning(false)
       setCurrent(null)
       window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
+    }
+  }
+
+  // the portal window does the work; this only asks for it and shows what came back
+  const fillPortal = async () => {
+    setFilling(true)
+    setFillResult(null)
+    setFillSteps([])
+    try {
+      setFillResult(await uploadApi.fillPortal({ ...fill, fictional: fill.generativeAi && fill.fictional, save: false }))
+    } catch (reason) {
+      setFillResult({ status: 'error', steps: [], error: String(reason) })
+    } finally {
+      setFilling(false)
     }
   }
 
@@ -204,6 +229,9 @@ export function UploadPage({ active }: PageProps) {
           >
             Загрузить
           </button>
+          <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
+            Открыть портал
+          </button>
           <button
             type="button"
             className={secondary}
@@ -214,6 +242,39 @@ export function UploadPage({ active }: PageProps) {
             Отметить отправленным
           </button>
         </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-medium">Заполнить выбранные</span>
+          <select
+            aria-label="Категория"
+            className="h-8 rounded-md border border-line-strong bg-surface px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            value={fill.category}
+            onChange={(event) => setFill({ ...fill, category: event.target.value })}
+          >
+            {CATEGORY_OPTIONS.map(({ code, name }) => (
+              <option key={code} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={fill.generativeAi} onChange={(event) => setFill({ ...fill, generativeAi: event.target.checked })} />
+            Generative AI
+          </label>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
+            Люди и объекты вымышлены
+          </label>
+          <button type="button" className={secondary} disabled={filling} title="Выберите файлы в окне портала: заполнятся только они, без сохранения и отправки" onClick={() => void fillPortal()}>
+            {filling ? 'Заполняю…' : 'Заполнить'}
+          </button>
+        </div>
+        {(filling ? fillSteps.length > 0 : fillResult) && (
+          <p aria-live="polite" className={`select-text break-words text-xs ${!filling && fillResult?.status === 'error' ? 'text-danger' : 'text-ink-muted'}`}>
+            {!filling && fillResult?.status === 'error' ? `ОШИБКА: ${fillResult.error ?? ''} ` : ''}
+            {(filling ? fillSteps : (fillResult?.steps ?? [])).join(' · ')}
+          </p>
+        )}
 
         <div className="flex items-center gap-3">
           <div className="flex-1">

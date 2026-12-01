@@ -1,0 +1,39 @@
+<!-- Hand-written imitation of the uploads page; every id, hash and file name is invented. -->
+<div id="root">
+  <label><input type="checkbox"><span></span><span>Select All</span></label>
+  <div data-t="assets-content-grid" aria-multiselectable="true" role="listbox">
+    <div role="option" aria-selected="true" title="Content tile">
+      <div><img src="https://as1.ftcdn.net/jpg/11/22/33/44/220_F_1000000001_aaaaBBBBcccc.jpg" alt="thumbnail"></div>
+    </div>
+    <div role="option" aria-selected="false" title="Content tile">
+      <div><img src="https://as1.ftcdn.net/jpg/55/66/77/88/220_F_1000000002_ddddEEEEffff.jpg" alt="thumbnail"></div>
+    </div>
+  </div>
+  <div data-t="core-pagination"></div>
+  <div data-t="content-side-panel">
+    <select name="contentType">
+      <option value="1" selected>Photos</option>
+      <option value="2">Illustrations</option>
+    </select>
+    <div data-t="content-tagger-category-wrapper">
+      <select name="category" tabindex="-1">
+        <option value=""></option>
+        <option value="10001" selected>Animals</option>
+        <option value="10092">Buildings and Architecture</option>
+        <option value="10235">The Environment</option>
+        <option value="10683">People</option>
+      </select>
+      <button type="button" data-t="content-tagger-category-select">Animals</button>
+    </div>
+    <input type="checkbox" id="content-tagger-generative-ai-checkbox" checked>
+    <label for="content-tagger-generative-ai-checkbox">Created using generative AI tools</label>
+    <div data-t="content-tagger-generative-ai-property-release">
+      <input type="checkbox" id="content-tagger-generative-ai-property-release-checkbox">
+      <label for="content-tagger-generative-ai-property-release-checkbox">People and Property are fictional</label>
+    </div>
+    <div data-t="asset-sidebar-footer-file-ids">File ID(s): 1000000001<span> - </span>Original name(s): sample_one.jpeg</div>
+    <button type="button" data-t="save-work" disabled>Save work</button>
+  </div>
+  <button type="button" data-t="submit-moderation-button">Submit 2 files</button>
+  <button type="button" data-t="delete-selected">Delete</button>
+</div>
