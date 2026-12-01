@@ -10,7 +10,10 @@ updates:
       - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
-  # the window tests: @wdio/tauri-service decides which major of WebdriverIO fits
+  # the window tests: @wdio/tauri-service decides which major of WebdriverIO fits. It is pinned to 2.0.0-next.0,
+  # the first one that accepts WebdriverIO 10; move to 2.0.0 once released.
+  # `overrides` in package.json force patched minimatch (GHSA-g3hv-75wg-m249) and glob (GHSA-qxr8-q827-836c) on
+  # mocha and readdir-glob; drop them once those depend on patched versions themselves.
   - package-ecosystem: npm
     directory: /app/e2e
     schedule: { interval: weekly }
@@ -24,8 +27,9 @@ updates:
   - package-ecosystem: cargo
     directory: /app/src-tauri
     schedule: { interval: weekly }
-    # keyring 4 drops the features used here; move to it by hand. The WebDriver plugin of the window tests must
-    # keep the major of @wdio/tauri-service.
+    # keyring 4 drops the features used here; move to it by hand. The WebDriver plugin of the window tests stays
+    # on 1.x although @wdio/tauri-service is on the 2.0 prerelease (the window tests pass with this pair); move it
+    # by hand together with the service to the final 2.0.0.
     ignore:
       - { dependency-name: keyring, update-types: ["version-update:semver-major"] }
       - { dependency-name: tauri-plugin-wdio-webdriver, update-types: ["version-update:semver-major"] }
