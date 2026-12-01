@@ -183,7 +183,7 @@ describe('the app window', () => {
     await $(`//tr[.//input[@aria-label="Отметить ${name}"]]//span[text()="${name}"]`).click()
     await expect(panel()).toHaveText(expect.stringContaining(flagged.reason))
     // the title is the first field of the card
-    await panel().$('input').setValue(editedTitle)
+    await panel().$$('input')[0].setValue(editedTitle)
     await expect(visiblePage()).toHaveText(expect.stringContaining(`Сохранено: ${name}`))
 
     await panel().$('button=Одобрить файл').click()

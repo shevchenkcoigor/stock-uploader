@@ -114,6 +114,9 @@ jobs:
       - name: npm audit
         working-directory: app
         run: npm audit --audit-level=high
+      - name: npm audit (window tests)
+        working-directory: app/e2e
+        run: npm audit --audit-level=high
       - name: cargo audit
         working-directory: app/src-tauri
         run: cargo audit
