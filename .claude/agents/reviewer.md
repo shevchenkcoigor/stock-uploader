@@ -2,6 +2,7 @@
 name: reviewer
 description: Code reviewer for Rust, TypeScript and CI changes. Use to review a diff, branch or pull request before merging. Reports problems and does not fix them.
 tools: Read, Bash, Grep, Glob, Skill
+color: purple
 skills:
   - rust-guidelines
   - google-ts-style
