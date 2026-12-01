@@ -182,6 +182,17 @@ export const uploadApi = {
   markSubmitted: () => invoke<SubmittedReport>('upload_mark_submitted'),
   openPortal: () => invoke<void>('portal_open'),
   fillPortal: (options: PortalFillOptions) => invoke<PortalFillResult>('portal_fill', { ...options }),
+  /** Fills every uploaded file in the portal by its own category, one result per category. */
+  fillPortalUploaded: (options: { generativeAi: boolean; fictional: boolean; save: boolean }) =>
+    invoke<PortalGroupResult[]>('portal_fill_uploaded', { ...options }),
+}
+
+export interface PortalGroupResult {
+  category: string
+  files: string[]
+  status: 'done' | 'error'
+  steps: string[]
+  error?: string | null
 }
 
 export interface PortalFillOptions {

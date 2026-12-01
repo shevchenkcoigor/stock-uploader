@@ -1,6 +1,7 @@
 // Fills the side panel for the CURRENT selection of the uploads page: category, the two AI checkboxes and,
 // on request, Save work. It never clicks Submit or anything that deletes; those elements are not reachable
 // from here (locate.ts hands out no handle to them).
+import { selectFiles } from './select'
 import { locatePortal, preflightPanel, preflightPage, type CategoryControl } from './locate'
 
 export interface FillOptions {
@@ -8,6 +9,8 @@ export interface FillOptions {
   readonly generativeAi: boolean
   readonly fictional: boolean
   readonly save: boolean
+  /** Portal file names to select first; absent means the current selection is used. */
+  readonly files?: readonly string[]
 }
 
 export interface Timing {
@@ -106,6 +109,7 @@ export async function fillSelected(
 ): Promise<void> {
   const page = preflightPage(doc)
   if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(', ')}`)
+  if (options.files) await selectFiles(doc, options.files, steps, { settleMs: timing.settleMs, pollMs: timing.pollMs })
   if (!locatePortal(doc).tiles.some((tile) => tile.selected)) throw new Error('в портале не выбран ни один файл')
   const panel = preflightPanel(doc)
   if (!panel.ok) throw new Error(`нет элементов панели: ${panel.missing.join(', ')}`)

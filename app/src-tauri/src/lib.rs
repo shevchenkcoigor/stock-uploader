@@ -56,6 +56,7 @@ pub fn run() {
             upload_cmd::upload_mark_submitted,
             portal_cmd::portal_open,
             portal_cmd::portal_fill,
+            portal_cmd::portal_fill_uploaded,
             caption_cmd::caption_models,
             caption_cmd::caption_start,
             caption_cmd::caption_cancel,

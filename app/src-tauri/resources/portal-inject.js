@@ -110,6 +110,81 @@ var StockPortalBundle = (function(exports) {
 			fileIds: found.fileIds !== null
 		});
 	}
+	// src/portal/select.ts
+	var sleep$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	var selectedIds = (doc) => locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId).sort();
+	async function waitUntil(test, timing) {
+		const deadline = Date.now() + timing.settleMs;
+		for (;;) {
+			if (test()) return true;
+			if (Date.now() >= deadline) return false;
+			await sleep$1(timing.pollMs);
+		}
+	}
+	var tileById = (doc, fileId) => locatePortal(doc).tiles.find((tile) => tile.fileId === fileId);
+	async function click(doc, fileId, timing) {
+		const tile = tileById(doc, fileId);
+		if (!tile) throw new Error(`плитка файла ${fileId} пропала со страницы портала`);
+		const before = selectedIds(doc).join();
+		tile.element.click();
+		if (!await waitUntil(() => selectedIds(doc).join() !== before, timing)) throw new Error(`не удалось переключить выбор файла ${fileId}`);
+	}
+	/** Gets to a state where exactly this tile is selected, whatever a click does (replace or add). */
+	async function isolate(doc, fileId, tiles, timing) {
+		for (let attempts = 0; attempts <= tiles + 1; attempts++) {
+			const now = selectedIds(doc);
+			if (now.length === 1 && now[0] === fileId) return;
+			await click(doc, now.includes(fileId) ? now.find((id) => id !== fileId) : fileId, timing);
+		}
+		throw new Error(`не удалось выбрать только файл ${fileId}`);
+	}
+	/** The only trustworthy name source: the side panel footer while exactly this one file is selected. */
+	async function nameOf(doc, fileId, timing) {
+		let name = null;
+		if (!await waitUntil(() => {
+			const ids = locatePortal(doc).fileIds;
+			if (ids?.ids.length !== 1 || ids.ids[0] !== fileId) return false;
+			name = ids.originalNames[0];
+			return true;
+		}, timing) || name === null) throw new Error(`панель портала не показала имя файла ${fileId}`);
+		return name;
+	}
+	/**
+	* Selects exactly `names` on the current portal page only; rejects with a readable Error.
+	* Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
+	* Never touches Submit or Delete.
+	*/
+	async function selectFiles(doc, names, steps, timing = {
+		settleMs: 1500,
+		pollMs: 50
+	}) {
+		const tiles = locatePortal(doc).tiles;
+		const idsByName = /* @__PURE__ */ new Map();
+		const ambiguous = /* @__PURE__ */ new Set();
+		const wantedNames = new Set(names);
+		for (const tile of tiles) {
+			if ([...wantedNames].every((name) => idsByName.has(name))) break;
+			await isolate(doc, tile.fileId, tiles.length, timing);
+			const name = await nameOf(doc, tile.fileId, timing);
+			steps.push(`проверен файл ${tile.fileId}: ${name}`);
+			if (!wantedNames.has(name)) continue;
+			if (idsByName.has(name)) ambiguous.add(name);
+			else idsByName.set(name, tile.fileId);
+		}
+		const missing = names.filter((name) => !idsByName.has(name));
+		if (missing.length > 0) throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(", ")}`);
+		if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(", ")}`);
+		const wanted = new Set(idsByName.values());
+		const mismatch = () => locatePortal(doc).tiles.find((tile) => tile.selected !== wanted.has(tile.fileId));
+		for (let clicks = 0;; clicks++) {
+			const next = mismatch();
+			if (!next) break;
+			if (clicks >= tiles.length * 2) throw new Error("выбор файлов в портале не совпал с запрошенным");
+			await click(doc, next.fileId, timing);
+			steps.push(`выбор файла ${next.fileId}: ${wanted.has(next.fileId) ? "выбран" : "снят"}`);
+		}
+		steps.push(`выбрано файлов: ${wanted.size}`);
+	}
 	// src/portal/fill.ts
 	var DEFAULT_TIMING = {
 		settleMs: 1500,
@@ -180,6 +255,10 @@ var StockPortalBundle = (function(exports) {
 	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING) {
 		const page = preflightPage(doc);
 		if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(", ")}`);
+		if (options.files) await selectFiles(doc, options.files, steps, {
+			settleMs: timing.settleMs,
+			pollMs: timing.pollMs
+		});
 		if (!locatePortal(doc).tiles.some((tile) => tile.selected)) throw new Error("в портале не выбран ни один файл");
 		const panel = preflightPanel(doc);
 		if (!panel.ok) throw new Error(`нет элементов панели: ${panel.missing.join(", ")}`);
