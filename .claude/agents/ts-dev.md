@@ -2,6 +2,7 @@
 name: ts-dev
 description: TypeScript/React developer for the frontend (app/src). Use for features, fixes and refactoring in pages, components, api.ts wrappers, styles and vitest tests.
 tools: Read, Edit, Write, Bash, Grep, Glob, Skill
+color: blue
 skills:
   - google-ts-style
 ---

@@ -2,6 +2,7 @@
 name: rust-dev
 description: Rust developer for the Tauri backend (app/src-tauri). Use for features, fixes and refactoring in Rust code, Tauri commands, SQLite state, image metadata embedding, SFTP upload and Claude CLI integration.
 tools: Read, Edit, Write, Bash, Grep, Glob, Skill
+color: orange
 skills:
   - rust-guidelines
 ---
