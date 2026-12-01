@@ -98,4 +98,7 @@ jobs:
           releaseId: ${{ needs.draft.outputs.release_id }}
           releaseBody: See the commit history for changes.
           releaseDraft: true
+          # Retries the build (a tool download can fail) and the uploads into the draft above; with `releaseId`
+          # set, the action creates no release.
+          retryAttempts: 2
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
