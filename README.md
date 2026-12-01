@@ -228,6 +228,10 @@ cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnin
 `pre-push` не даёт пушить в `main`. Полный набор проверок запускает CI на каждом pull request и перед релизом (`checks.yml`), плюс тесты
 Rust на macOS и аудит зависимостей (`npm audit` в `app` и `app/e2e`, `cargo audit`). Сборки начинаются только после всех проверок.
 
+Уязвимость `glib` (GHSA-wrw7-89jp-8q8g) обновлением пока не закрыть: GTK3-стек Tauri на Linux держит glib 0.18.
+Поэтому `cargo test` (`app/src-tauri/tests/glib_guard.rs`) ищет по тексту `array_iter_str` и `VariantStrIter` в нашем
+коде и в зависимостях Linux-сборки и падает, если они там появились или если glib обновился и проверку пора удалить.
+
 ### Тесты окна приложения
 
 `app/e2e` запускает настоящее приложение и управляет его окном (WebdriverIO, встроенный WebDriver): старт, все
