@@ -54,8 +54,35 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
       - run: npm ci
+      # The bundler downloads its tools from GitHub releases on first use: AppImage tools on Linux, WiX and NSIS on
+      # Windows (nothing on macOS). Which tools it wants is set by the CLI version, hence the key.
+      - name: Tauri CLI version
+        id: tauri
+        shell: bash
+        # assigned first: a node failure inside `echo "$(...)"` would not fail the step and would empty the key
+        run: |
+          cli=$(node -p "require('@tauri-apps/cli/package.json').version")
+          echo "cli=$cli" >> "$GITHUB_OUTPUT"
+      - name: Cache the Tauri bundler tools
+        if: runner.os != 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/tauri' || '~/.cache/tauri' }}
+          key: tauri-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.tauri.outputs.cli }}
+      # Retried because a tool download can fail (HTTP 502); a real build error fails all three attempts.
+      # pwsh runs on every OS and is already the default on Windows, so the build environment there is unchanged.
       - name: Build
-        run: npm run tauri -- build
+        shell: pwsh
+        run: |
+          foreach ($attempt in 1..3) {
+            npm run tauri -- build
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($attempt -lt 3) {
+              Write-Output "::warning::Build attempt $attempt of 3 failed, retrying in 15 seconds"
+              Start-Sleep -Seconds 15
+            }
+          }
+          exit 1
       - uses: actions/upload-artifact@v7
         with:
           name: stock-uploader-${{ runner.os }}
