@@ -37,17 +37,20 @@ beforeEach(() => {
 })
 
 describe('host key dialog', () => {
-  test('warns strongly about a changed key and shows the server, key type and both fingerprints', () => {
+  test('warns strongly about an unexpected key and shows the server, key type and both fingerprints', () => {
     const { text, title, kind } = hostKeyDialog(changed)
     expect(kind).toBe('error')
     expect(title).toContain('ВНИМАНИЕ')
+    // true for a built-in key too: nothing says this user has seen the expected one
+    expect(text).not.toMatch(/Был:|Стал:|прежн/)
     for (const part of [
       'sftp.example.com:22',
       'ssh-ed25519',
-      'Был: SHA256:old',
-      'Стал: SHA256:new',
+      'запомненным раньше или встроенным в приложение',
+      'Ожидался: SHA256:old',
+      'Получен: SHA256:new',
       'выдаёт себя за него',
-      'знаете, почему он сменился, или подключаетесь из доверенной сети',
+      'знаете, почему ключ сервера сменился, или подключаетесь из доверенной сети',
       'Пароль пока не отправлен',
     ]) {
       expect(text).toContain(part)
@@ -90,11 +93,11 @@ describe('check SFTP with consent', () => {
     expect(calls).toEqual(['check_sftp'])
   })
 
-  test('keeps the old key when a changed one is declined', async () => {
+  test('keeps the expected key when the received one is declined', async () => {
     const calls = fakeBackend([asksFor(changed)])
     message.mockResolvedValue('Не принимать')
 
-    await expect(checkSftpWithConsent()).rejects.toThrow('сохранён прежний')
+    await expect(checkSftpWithConsent()).rejects.toThrow('ожидаемый ключ не изменён')
     expect(calls).toEqual(['check_sftp'])
     expect(message).toHaveBeenCalledWith(expect.stringContaining('SHA256:old'), expect.objectContaining({ kind: 'error' }))
   })

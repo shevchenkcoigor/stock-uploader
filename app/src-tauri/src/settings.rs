@@ -214,6 +214,16 @@ mod tests {
     }
 
     #[test]
+    fn the_default_server_has_a_pinned_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(host_keys::FILE_NAME);
+        let other = host_keys::HostKey { key_type: "ssh-rsa", fingerprint: host_keys::fingerprint(&[1; 32]) };
+        let port = u16::try_from(DEFAULT_SFTP_PORT).unwrap();
+        let verdict = host_keys::check_or_remember(&file, DEFAULT_SFTP_HOST, port, &other).unwrap();
+        assert!(matches!(verdict, host_keys::Verdict::Changed(_)), "{verdict:?}");
+    }
+
+    #[test]
     fn rejects_out_of_range_values() {
         let too_many = SettingsDto { caption_workers: 9, ..sample() };
         assert!(validated(&too_many).is_err());
