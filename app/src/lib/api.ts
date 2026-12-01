@@ -53,17 +53,20 @@ export interface SettingsView {
   defaultDbPath: string
 }
 
-/** An SFTP server key that has to be accepted before the app logs in. */
+/** A changed SFTP server key, which has to be accepted before the app logs in. */
 export interface HostKeyPrompt {
   host: string
   port: number
   keyType: string
   fingerprint: string
-  /** Null for a server never seen; otherwise the key accepted earlier, which has changed. */
-  previousFingerprint: string | null
+  /** The key remembered for this server earlier. */
+  previousFingerprint: string
 }
 
-/** Failures other than an unaccepted key reject the command instead. */
+/**
+ * Failures other than a changed key reject the command instead. A server seen for the first time is remembered
+ * without asking: the `ok` message, or the rejection if the login then fails, names its fingerprint on a second line.
+ */
 export type SftpCheck = { kind: 'ok'; message: string } | { kind: 'hostKey'; prompt: HostKeyPrompt }
 
 export const settingsApi = {
@@ -137,7 +140,7 @@ export interface UploadReport {
   error: string | null
   /** Why nothing was sent: the files have no up-to-date prepared copies yet. */
   blocked: string | null
-  /** Why nothing was sent: the server's key has to be accepted first. */
+  /** Why nothing was sent: the server's key has changed and has to be accepted first. */
   hostKey: HostKeyPrompt | null
   stopped: boolean
 }

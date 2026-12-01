@@ -28,7 +28,7 @@ const prompt: HostKeyPrompt = {
   port: 22,
   keyType: 'ssh-rsa',
   fingerprint: 'SHA256:new',
-  previousFingerprint: null,
+  previousFingerprint: 'SHA256:old',
 }
 const unsent: UploadReport = { ...sent, uploaded: 0, hostKey: prompt }
 
@@ -228,7 +228,7 @@ describe('Upload page and the server key', () => {
     message.mockResolvedValue('Не принимать')
     await startUpload()
 
-    expect(await screen.findByText('Ничего не отправлено: ключ сервера не принят.')).toBeTruthy()
+    expect(await screen.findByText('Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.')).toBeTruthy()
     expect(backend.calls()).toEqual(['upload_prepare', 'upload_start'])
     expect(invoke).not.toHaveBeenCalledWith('trust_sftp_host_key', expect.anything())
     expect(disabled('Загрузить')).toBe(false)
@@ -236,7 +236,7 @@ describe('Upload page and the server key', () => {
   })
 
   test('a changed key is shown with both fingerprints', async () => {
-    fakeBackend({ firstStart: { ...unsent, hostKey: { ...prompt, previousFingerprint: 'SHA256:old' } } })
+    fakeBackend({ firstStart: unsent })
     message.mockResolvedValue('Не принимать')
     await startUpload()
 

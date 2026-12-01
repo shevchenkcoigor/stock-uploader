@@ -1,8 +1,9 @@
-// The user's consent to an SFTP server key: what the dialog says and the single retry after a "yes".
+// The user's consent to a changed SFTP server key: what the dialog says and the single retry after a "yes".
+// A first key is remembered by the backend without asking.
 import { message } from '@tauri-apps/plugin-dialog'
 import { settingsApi, type HostKeyPrompt } from './api'
 
-/** One try at an SFTP action: its value, or the server key that has to be accepted first. */
+/** One try at an SFTP action: its value, or the changed server key that has to be accepted first. */
 export type Attempt<T> = { prompt: HostKeyPrompt } | { value: T }
 
 /** The value of the action, or what to say when it did not run; `error` is false when the user paused it. */
@@ -17,45 +18,25 @@ const ACCEPT = 'Принять ключ'
  */
 export const KEY_BUTTONS = { yes: 'Не принимать', no: ACCEPT, cancel: 'Отмена' }
 
-export function hostKeyDialog(prompt: HostKeyPrompt): { text: string; title: string; kind: 'warning' | 'error' } {
-  const server = `${prompt.host}:${prompt.port}`
-  if (prompt.previousFingerprint === null) {
-    return {
-      title: 'Новый ключ SFTP-сервера',
-      kind: 'warning',
-      text: [
-        `Ключ сервера ${server} ещё не подтверждён.`,
-        '',
-        `Тип ключа: ${prompt.keyType}`,
-        `Отпечаток: ${prompt.fingerprint}`,
-        '',
-        'Прежде чем принять, сверьте отпечаток с независимым источником, например спросите поддержку Adobe.',
-        '',
-        'Пароль пока не отправлен. Принять этот ключ и продолжить?',
-      ].join('\n'),
-    }
-  }
+export function hostKeyDialog(prompt: HostKeyPrompt): { text: string; title: string; kind: 'error' } {
   return {
     title: 'ВНИМАНИЕ: ключ SFTP-сервера изменился',
     kind: 'error',
     text: [
-      `Ключ сервера ${server} НЕ СОВПАДАЕТ с принятым раньше. Возможно, кто-то выдаёт себя за этот сервер, чтобы получить ваш пароль.`,
+      `Ключ сервера ${prompt.host}:${prompt.port} НЕ СОВПАДАЕТ с запомненным раньше. Это может значить, что сервер сменил ключ или что кто-то выдаёт себя за него, чтобы получить ваш пароль.`,
       '',
       `Тип ключа: ${prompt.keyType}`,
       `Был: ${prompt.previousFingerprint}`,
       `Стал: ${prompt.fingerprint}`,
       '',
-      'Принимайте, только если сверили новый отпечаток с независимым источником и уверены, что сервер действительно сменил ключ.',
+      'Принимать новый ключ стоит, только если вы знаете, почему он сменился, или подключаетесь из доверенной сети.',
       '',
       'Пароль пока не отправлен. Принять новый ключ и продолжить?',
     ].join('\n'),
   }
 }
 
-const declinedText = (prompt: HostKeyPrompt) =>
-  prompt.previousFingerprint === null
-    ? 'Ничего не отправлено: ключ сервера не принят.'
-    : 'Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.'
+const DECLINED = 'Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.'
 
 interface ConsentOptions {
   /** True while nothing runs because the dialog is open or the key is being stored. */
@@ -65,7 +46,7 @@ interface ConsentOptions {
 }
 
 /**
- * Runs an SFTP action. When the server's key has to be accepted, asks the user, stores the key and runs the
+ * Runs an SFTP action. When the server's key has changed, asks the user, stores the key and runs the
  * action once more. A second request on that retry is refused without a dialog, so there is no prompt loop.
  */
 export async function withHostKeyConsent<T>(
@@ -79,7 +60,7 @@ export async function withHostKeyConsent<T>(
   try {
     const { text, title, kind } = hostKeyDialog(prompt)
     const pressed = await message(text, { title, kind, buttons: KEY_BUTTONS })
-    if (pressed !== ACCEPT) return { refused: declinedText(prompt), error: true }
+    if (pressed !== ACCEPT) return { refused: DECLINED, error: true }
     try {
       await settingsApi.trustSftpHostKey(prompt)
     } catch (reason) {
@@ -98,7 +79,7 @@ export async function withHostKeyConsent<T>(
 }
 
 /**
- * «Проверить SFTP», including the consent to the server's key.
+ * «Проверить SFTP», including the consent to a changed server key.
  *
  * @returns The success message.
  * @throws The backend's message, or an `Error` saying why nothing was sent.

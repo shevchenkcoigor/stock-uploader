@@ -9,14 +9,13 @@ const message = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ message }))
 
-const unknown: HostKeyPrompt = {
+const changed: HostKeyPrompt = {
   host: 'sftp.example.com',
   port: 22,
   keyType: 'ssh-ed25519',
   fingerprint: 'SHA256:new',
-  previousFingerprint: null,
+  previousFingerprint: 'SHA256:old',
 }
-const changed: HostKeyPrompt = { ...unknown, previousFingerprint: 'SHA256:old' }
 const loggedIn: SftpCheck = { kind: 'ok', message: 'Вход выполнен: u@sftp.example.com:22' }
 const asksFor = (prompt: HostKeyPrompt): SftpCheck => ({ kind: 'hostKey', prompt })
 
@@ -38,34 +37,33 @@ beforeEach(() => {
 })
 
 describe('host key dialog', () => {
-  test('shows the server, key type and fingerprint of a server never seen', () => {
-    const { text, kind } = hostKeyDialog(unknown)
-    expect(kind).toBe('warning')
-    for (const part of ['sftp.example.com:22', 'ssh-ed25519', 'SHA256:new', 'независимым источником', 'Пароль пока не отправлен']) {
-      expect(text).toContain(part)
-    }
-    expect(text).not.toContain('Был:')
-  })
-
-  test('warns strongly about a changed key and shows both fingerprints', () => {
+  test('warns strongly about a changed key and shows the server, key type and both fingerprints', () => {
     const { text, title, kind } = hostKeyDialog(changed)
     expect(kind).toBe('error')
     expect(title).toContain('ВНИМАНИЕ')
-    for (const part of ['выдаёт себя за этот сервер', 'Был: SHA256:old', 'Стал: SHA256:new', 'Пароль пока не отправлен']) {
+    for (const part of [
+      'sftp.example.com:22',
+      'ssh-ed25519',
+      'Был: SHA256:old',
+      'Стал: SHA256:new',
+      'выдаёт себя за него',
+      'знаете, почему он сменился, или подключаетесь из доверенной сети',
+      'Пароль пока не отправлен',
+    ]) {
       expect(text).toContain(part)
     }
   })
 })
 
 describe('check SFTP with consent', () => {
-  test('does not ask about an accepted key', async () => {
+  test('does not ask about a key that has not changed', async () => {
     fakeBackend([loggedIn])
     await expect(checkSftpWithConsent()).resolves.toBe(loggedIn.message)
     expect(message).not.toHaveBeenCalled()
   })
 
   test('on a yes stores the key as shown and checks again', async () => {
-    const calls = fakeBackend([asksFor(unknown), loggedIn])
+    const calls = fakeBackend([asksFor(changed), loggedIn])
     message.mockResolvedValue('Принять ключ')
 
     await expect(checkSftpWithConsent()).resolves.toBe(loggedIn.message)
@@ -74,16 +72,8 @@ describe('check SFTP with consent', () => {
     expect(invoke).toHaveBeenCalledWith('trust_sftp_host_key', { host: 'sftp.example.com', port: 22, fingerprint: 'SHA256:new' })
   })
 
-  test('on a no stores nothing and says nothing was sent', async () => {
-    const calls = fakeBackend([asksFor(unknown)])
-    message.mockResolvedValue('Не принимать')
-
-    await expect(checkSftpWithConsent()).rejects.toThrow('Ничего не отправлено: ключ сервера не принят.')
-    expect(calls).toEqual(['check_sftp'])
-  })
-
-  test.each([unknown, changed])('offers the refusal first and accepting only as the middle button', async (prompt) => {
-    fakeBackend([asksFor(prompt)])
+  test('offers the refusal first and accepting only as the middle button', async () => {
+    fakeBackend([asksFor(changed)])
     message.mockResolvedValue('Не принимать')
 
     await expect(checkSftpWithConsent()).rejects.toThrow()
@@ -111,7 +101,7 @@ describe('check SFTP with consent', () => {
 
   test('asks only once when the key differs again on the retry', async () => {
     const other = { ...changed, fingerprint: 'SHA256:third' }
-    const calls = fakeBackend([asksFor(unknown), asksFor(other)])
+    const calls = fakeBackend([asksFor(changed), asksFor(other)])
     message.mockResolvedValue('Принять ключ')
 
     await expect(checkSftpWithConsent()).rejects.toThrow(
@@ -122,7 +112,7 @@ describe('check SFTP with consent', () => {
   })
 
   test('does not retry when the key could not be stored', async () => {
-    const calls = fakeBackend([asksFor(unknown)], 'Повреждён файл ключей')
+    const calls = fakeBackend([asksFor(changed)], 'Повреждён файл ключей')
     message.mockResolvedValue('Принять ключ')
 
     await expect(checkSftpWithConsent()).rejects.toThrow('ключ сервера не сохранён. Повреждён файл ключей')
@@ -134,7 +124,7 @@ describe('asking state', () => {
   test('is on for the dialog and off before the retry', async () => {
     fakeBackend([])
     const seen: string[] = []
-    const answers = [{ prompt: unknown }, { value: 'done' }]
+    const answers = [{ prompt: changed }, { value: 'done' }]
     message.mockImplementation(async () => {
       seen.push('dialog')
       return 'Принять ключ'

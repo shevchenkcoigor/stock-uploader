@@ -1,12 +1,13 @@
-//! The SFTP server keys the user has accepted: a small JSON file, one SHA-256 fingerprint per host and port.
+//! The remembered SFTP server keys: a small JSON file, one SHA-256 fingerprint per host and port. The key of a
+//! server seen for the first time is stored without asking; a changed one only when the user accepts it.
 //!
 //! Anything that cannot be read as such a file is an error, never an empty list: the app then connects
 //! nowhere and leaves the file for the user to look at.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -27,7 +28,7 @@ pub struct HostKey {
     pub fingerprint: String,
 }
 
-/// What the user is asked to accept before the app logs in to a server.
+/// A server's key has changed: what the user is asked to accept before the app logs in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostKeyPrompt {
@@ -35,8 +36,27 @@ pub struct HostKeyPrompt {
     pub port: u16,
     pub key_type: String,
     pub fingerprint: String,
-    /// The fingerprint accepted earlier: `None` for a server never seen, otherwise its key has changed.
-    pub previous_fingerprint: Option<String>,
+    /// The fingerprint remembered earlier.
+    pub previous_fingerprint: String,
+}
+
+/// The key of a server seen for the first time, which has just been stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RememberedKey {
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+}
+
+/// How a server's key relates to the remembered one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The same key as before.
+    Known,
+    /// There was none for this host and port; this one is now stored.
+    Remembered(RememberedKey),
+    /// Another key is stored; the file is left as it is.
+    Changed(HostKeyPrompt),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -75,52 +95,115 @@ fn load(file: &Path) -> Result<TrustFile, String> {
         )
     };
     let trusted: TrustFile = serde_json::from_str(&text).map_err(|error| damaged(&error.to_string()))?;
+    // lookups use the lower case name: an entry written otherwise would be passed over and replaced by a new one
+    if trusted.hosts.keys().any(|name| *name != name.to_lowercase()) {
+        return Err(damaged("имя сервера должно быть записано строчными буквами"));
+    }
     if !trusted.hosts.values().all(|value| is_fingerprint(value)) {
         return Err(damaged("неверный отпечаток"));
     }
     Ok(trusted)
 }
 
-/// Compares the server's key with the accepted one: `None` when it is the same, otherwise what to ask the user.
+/// Compares the server's key with the remembered one and stores it when there is none for this host and port.
 ///
 /// # Errors
-/// The file exists but cannot be read or is damaged.
-pub fn check(file: &Path, host: &str, port: u16, key: &HostKey) -> Result<Option<HostKeyPrompt>, String> {
-    let previous = load(file)?.hosts.remove(&entry_name(host, port));
-    if previous.as_ref() == Some(&key.fingerprint) {
-        return Ok(None);
+/// The file exists but cannot be read or is damaged (it is then left as it is), or a first key cannot be stored.
+pub fn check_or_remember(file: &Path, host: &str, port: u16, key: &HostKey) -> Result<Verdict, String> {
+    // a known server needs nothing writable
+    match load_shared(file)?.hosts.remove(&entry_name(host, port)) {
+        Some(previous) => Ok(compare(previous, host, port, key)),
+        None => remember_if_absent(file, host, port, key),
     }
-    Ok(Some(HostKeyPrompt {
+}
+
+/// Looks again under the lock: an entry stored since the first look is compared with, never overwritten.
+fn remember_if_absent(file: &Path, host: &str, port: u16, key: &HostKey) -> Result<Verdict, String> {
+    validate(host, port, &key.fingerprint)?;
+    let _lock = lock(file).map_err(|error| not_saved(file, &error))?;
+    let mut trusted = load(file)?;
+    if let Some(previous) = trusted.hosts.remove(&entry_name(host, port)) {
+        return Ok(compare(previous, host, port, key));
+    }
+    trusted.hosts.insert(entry_name(host, port), key.fingerprint.clone());
+    write(file, &trusted).map_err(|error| not_saved(file, &error))?;
+    Ok(Verdict::Remembered(RememberedKey { host: host.to_string(), port, fingerprint: key.fingerprint.clone() }))
+}
+
+fn compare(previous: String, host: &str, port: u16, key: &HostKey) -> Verdict {
+    if previous == key.fingerprint {
+        return Verdict::Known;
+    }
+    Verdict::Changed(HostKeyPrompt {
         host: host.to_string(),
         port,
         key_type: key.key_type.to_string(),
         fingerprint: key.fingerprint.clone(),
         previous_fingerprint: previous,
-    }))
+    })
 }
 
-/// Remembers the fingerprint the user accepted for this host and port; other entries stay.
+/// Stores the fingerprint the user accepted for this host and port; other entries stay.
 ///
 /// # Errors
 /// The arguments are not a host, port and fingerprint; the existing file cannot be read or is damaged (it is
 /// then left as it is); or writing fails.
 pub fn trust(file: &Path, host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
+    validate(host, port, fingerprint)?;
+    let _lock = lock(file).map_err(|error| not_saved(file, &error))?;
+    let mut trusted = load(file)?;
+    trusted.hosts.insert(entry_name(host, port), fingerprint.to_string());
+    write(file, &trusted).map_err(|error| not_saved(file, &error))
+}
+
+fn validate(host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
     if host.trim().is_empty() || port == 0 {
         return Err("не указан сервер или порт".to_string());
     }
     if !is_fingerprint(fingerprint) {
         return Err("неверный отпечаток ключа сервера".to_string());
     }
-    let mut trusted = load(file)?;
-    trusted.hosts.insert(entry_name(host, port), fingerprint.to_string());
-    write(file, &trusted).map_err(|error| format!("не удалось сохранить ключ сервера в {}: {error}", file.display()))
+    Ok(())
+}
+
+fn not_saved(file: &Path, error: &std::io::Error) -> String {
+    format!("не удалось сохранить ключ сервера в {}: {error}", file.display())
+}
+
+fn folder(file: &Path) -> &Path {
+    file.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+// The lock is on a file next to the trust file, because the trust file itself is replaced on save. A caller that
+// holds one of these locks must not take another: it would wait for itself.
+
+fn lock_path(file: &Path) -> PathBuf {
+    file.with_extension("lock")
+}
+
+fn open_lock(file: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(folder(file))?;
+    // `write`, not `append`: Windows cannot lock an append-only handle
+    File::options().write(true).create(true).truncate(false).open(lock_path(file))
+}
+
+/// The exclusive lock, held until dropped: two saves (of this process or another) cannot lose each other's entry.
+fn lock(file: &Path) -> std::io::Result<File> {
+    let lock = open_lock(file)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// [`load`] under a shared lock, because Windows can refuse to replace a file that is being read. Where the lock
+/// cannot be had the file is still read: saving needs the same lock, so nothing replaces it there.
+fn load_shared(file: &Path) -> Result<TrustFile, String> {
+    let _lock = open_lock(file).or_else(|_| File::open(lock_path(file))).ok().filter(|lock| lock.lock_shared().is_ok());
+    load(file)
 }
 
 /// Writes through a temporary file next to the target, so a crash never leaves half a file.
 fn write(file: &Path, trusted: &TrustFile) -> std::io::Result<()> {
-    let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(folder(file))?;
     temporary.write_all(serde_json::to_string_pretty(trusted)?.as_bytes())?;
     temporary.as_file().sync_all()?;
     temporary.persist(file)?;
@@ -129,13 +212,15 @@ fn write(file: &Path, trusted: &TrustFile) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn key(byte: u8) -> HostKey {
         HostKey { key_type: "ssh-ed25519", fingerprint: fingerprint(&[byte; SHA256_BYTES]) }
     }
 
-    fn temp_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    fn temp_file() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("data").join(FILE_NAME);
         (dir, file)
@@ -147,42 +232,89 @@ mod tests {
         assert_eq!(fingerprint(&Sha256::digest(b"")), "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
     }
 
-    #[test]
-    fn an_unknown_key_is_asked_about_and_a_trusted_one_is_not() {
-        let (_dir, file) = temp_file();
-        let prompt = check(&file, "Example.com", 22, &key(1)).unwrap().unwrap();
-        assert_eq!(prompt.previous_fingerprint, None);
-        assert_eq!((prompt.host.as_str(), prompt.port, prompt.fingerprint), ("Example.com", 22, key(1).fingerprint));
-        assert!(!file.exists(), "looking at a key must not accept it");
+    fn changed(file: &Path, host: &str, port: u16, key: &HostKey) -> HostKeyPrompt {
+        match check_or_remember(file, host, port, key).unwrap() {
+            Verdict::Changed(prompt) => prompt,
+            other => panic!("expected a changed key, got {other:?}"),
+        }
+    }
 
-        trust(&file, "Example.com", 22, &key(1).fingerprint).unwrap();
-        assert_eq!(check(&file, "example.COM", 22, &key(1)).unwrap(), None);
+    #[test]
+    fn a_first_key_is_stored_without_asking_and_known_from_then_on() {
+        let (_dir, file) = temp_file();
+        let remembered = RememberedKey { host: "Example.com".into(), port: 22, fingerprint: key(1).fingerprint };
+        assert_eq!(check_or_remember(&file, "Example.com", 22, &key(1)).unwrap(), Verdict::Remembered(remembered));
+        assert_eq!(check_or_remember(&file, "example.COM", 22, &key(1)).unwrap(), Verdict::Known);
     }
 
     #[test]
     fn a_changed_key_shows_both_fingerprints_until_it_is_accepted() {
         let (_dir, file) = temp_file();
         trust(&file, "example.com", 22, &key(1).fingerprint).unwrap();
+        let saved = fs::read(&file).unwrap();
 
-        let prompt = check(&file, "example.com", 22, &key(2)).unwrap().unwrap();
-        assert_eq!(prompt.previous_fingerprint, Some(key(1).fingerprint));
+        let prompt = changed(&file, "example.com", 22, &key(2));
+        assert_eq!(prompt.previous_fingerprint, key(1).fingerprint);
         assert_eq!(prompt.fingerprint, key(2).fingerprint);
+        assert_eq!(fs::read(&file).unwrap(), saved, "looking at a changed key must not accept it");
 
         trust(&file, "example.com", 22, &key(2).fingerprint).unwrap();
-        assert_eq!(check(&file, "example.com", 22, &key(2)).unwrap(), None);
-        assert!(check(&file, "example.com", 22, &key(1)).unwrap().is_some());
+        assert_eq!(check_or_remember(&file, "example.com", 22, &key(2)).unwrap(), Verdict::Known);
+        changed(&file, "example.com", 22, &key(1));
     }
 
     #[test]
-    fn another_host_or_port_is_unknown_and_old_entries_stay() {
+    fn another_host_or_port_is_new_and_old_entries_stay() {
         let (_dir, file) = temp_file();
         trust(&file, "example.com", 22, &key(1).fingerprint).unwrap();
         for (host, port) in [("example.com", 2222), ("other.example.com", 22)] {
-            let prompt = check(&file, host, port, &key(1)).unwrap().unwrap();
-            assert_eq!(prompt.previous_fingerprint, None, "{host}:{port}");
-            trust(&file, host, port, &key(2).fingerprint).unwrap();
+            let verdict = check_or_remember(&file, host, port, &key(2)).unwrap();
+            assert!(matches!(verdict, Verdict::Remembered(_)), "{host}:{port}: {verdict:?}");
         }
-        assert_eq!(check(&file, "example.com", 22, &key(1)).unwrap(), None);
+        assert_eq!(check_or_remember(&file, "example.com", 22, &key(1)).unwrap(), Verdict::Known);
+        assert_eq!(load(&file).unwrap().hosts.len(), 3);
+    }
+
+    #[test]
+    fn an_entry_that_appeared_after_the_first_look_is_not_overwritten() {
+        let (_dir, file) = temp_file();
+        trust(&file, "example.com", 22, &key(1).fingerprint).unwrap();
+        let saved = fs::read(&file).unwrap();
+
+        // what a first connection does once its look found nothing
+        let verdict = remember_if_absent(&file, "example.com", 22, &key(2)).unwrap();
+        assert!(matches!(&verdict, Verdict::Changed(prompt) if prompt.previous_fingerprint == key(1).fingerprint));
+        assert_eq!(remember_if_absent(&file, "example.com", 22, &key(1)).unwrap(), Verdict::Known);
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+
+    #[test]
+    fn simultaneous_first_connections_neither_replace_nor_lose_entries() {
+        let (_dir, file) = temp_file();
+        let verdicts: Vec<Verdict> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (1..=8_u8)
+                .map(|n| {
+                    let file = &file;
+                    scope.spawn(move || {
+                        check_or_remember(file, "own.example.com", u16::from(n), &key(n)).unwrap();
+                        check_or_remember(file, "shared.example.com", 22, &key(n)).unwrap()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        assert_eq!(verdicts.iter().filter(|verdict| matches!(verdict, Verdict::Remembered(_))).count(), 1);
+        assert_eq!(verdicts.iter().filter(|verdict| matches!(verdict, Verdict::Changed(_))).count(), 7);
+        assert_eq!(load(&file).unwrap().hosts.len(), 9);
+    }
+
+    #[test]
+    fn a_first_key_that_cannot_be_stored_is_an_error() {
+        let (_dir, file) = temp_file();
+        // a folder where the lock file belongs: the trust file reads as absent, but nothing can be saved
+        fs::create_dir_all(lock_path(&file)).unwrap();
+        assert!(check_or_remember(&file, "example.com", 22, &key(1)).unwrap_err().contains("не удалось сохранить"));
+        assert!(!file.exists());
     }
 
     #[test]
@@ -198,7 +330,7 @@ mod tests {
             r#"{"hosts": {}, "extra": 1}"#,
         ] {
             fs::write(&file, damaged).unwrap();
-            let error = check(&file, "example.com", 22, &key(1)).unwrap_err();
+            let error = check_or_remember(&file, "example.com", 22, &key(1)).unwrap_err();
             assert!(error.contains("повреждён"), "{damaged}: {error}");
             assert!(trust(&file, "example.com", 22, &key(1).fingerprint).is_err(), "{damaged}");
             assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
@@ -206,10 +338,39 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_capitals_is_refused_not_passed_over() {
+        let (_dir, file) = temp_file();
+        fs::create_dir_all(folder(&file)).unwrap();
+        let edited = format!(r#"{{"hosts": {{"SFTP.Example.com:22": "{}"}}}}"#, key(1).fingerprint);
+        fs::write(&file, &edited).unwrap();
+        for host in ["sftp.example.com", "SFTP.Example.com"] {
+            let error = check_or_remember(&file, host, 22, &key(2)).unwrap_err();
+            assert!(error.contains("строчными"), "{error}");
+            assert!(trust(&file, host, 22, &key(2).fingerprint).is_err());
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    }
+
+    #[test]
+    fn reading_waits_for_a_save_in_progress() {
+        let (_dir, file) = temp_file();
+        trust(&file, "example.com", 22, &key(1).fingerprint).unwrap();
+        let saving = lock(&file).unwrap();
+        std::thread::scope(|scope| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let file = &file;
+            scope.spawn(move || sender.send(check_or_remember(file, "example.com", 22, &key(1))).unwrap());
+            assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+            drop(saving);
+            assert_eq!(receiver.recv_timeout(Duration::from_secs(10)).unwrap(), Ok(Verdict::Known));
+        });
+    }
+
+    #[test]
     fn an_unreadable_file_is_an_error_not_an_empty_list() {
         let (_dir, file) = temp_file();
         fs::create_dir_all(&file).unwrap();
-        assert!(check(&file, "example.com", 22, &key(1)).unwrap_err().contains("не читается"));
+        assert!(check_or_remember(&file, "example.com", 22, &key(1)).unwrap_err().contains("не читается"));
         assert!(trust(&file, "example.com", 22, &key(1).fingerprint).is_err());
     }
 
@@ -234,13 +395,13 @@ mod tests {
             port: 22,
             key_type: "ssh-rsa".into(),
             fingerprint: "SHA256:new".into(),
-            previous_fingerprint: None,
+            previous_fingerprint: "SHA256:old".into(),
         };
         assert_eq!(
             serde_json::to_value(prompt).unwrap(),
             serde_json::json!({
                 "host": "h", "port": 22, "keyType": "ssh-rsa",
-                "fingerprint": "SHA256:new", "previousFingerprint": null
+                "fingerprint": "SHA256:new", "previousFingerprint": "SHA256:old"
             })
         );
     }

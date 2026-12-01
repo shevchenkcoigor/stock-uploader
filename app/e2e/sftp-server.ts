@@ -1,6 +1,6 @@
 // Stands in for Adobe's SFTP server: listens on 127.0.0.1 only, takes the one test login and keeps what is
 // uploaded in memory. It can hold uploads back, so a test sees the window while a run is in progress.
-import { generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import ssh2, { type Connection, type SFTPWrapper } from 'ssh2'
 import { sftpLogin } from './environment.ts'
@@ -11,6 +11,8 @@ const KEY_BITS = 2048
 
 export interface SftpServer {
   port: number
+  /** Of the server's host key, as OpenSSH and the app write it. */
+  fingerprint: string
   /** What arrived, by remote name. */
   files: Map<string, Buffer>
   /** The remote name of every upload that was started, in order. */
@@ -59,12 +61,16 @@ export async function startSftpServer(): Promise<SftpServer> {
     sftp.on('end', () => sftp.end())
   }
 
-  // a new host key every run: the app remembers accepted keys, but each run starts with an empty temporary HOME
+  // a new host key every run: the app remembers server keys, but each run starts with an empty temporary HOME
   const hostKey = generateKeyPairSync('rsa', {
     modulusLength: KEY_BITS,
     publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
   }).privateKey
+  const parsed = utils.parseKey(hostKey)
+  if (parsed instanceof Error) throw parsed
+  const digest = createHash('sha256').update(parsed.getPublicSSH()).digest('base64')
+  const fingerprint = `SHA256:${digest.replace(/=+$/, '')}`
 
   // one key exchange that libssh2 can do with every crypto backend: the Windows build uses the system's
   const config = { hostKeys: [hostKey], algorithms: { kex: ['diffie-hellman-group14-sha256' as const] } }
@@ -90,6 +96,7 @@ export async function startSftpServer(): Promise<SftpServer> {
 
   return {
     port: (server.address() as AddressInfo).port,
+    fingerprint,
     files,
     opened,
     passwords: () => passwords,

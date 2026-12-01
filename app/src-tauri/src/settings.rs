@@ -164,7 +164,7 @@ impl SftpLogin {
     }
 }
 
-/// Where the accepted SFTP server keys are kept: always the data folder of the current name. [`prefs::data_dir`]
+/// Where the remembered SFTP server keys are kept: always the data folder of the current name. [`prefs::data_dir`]
 /// is the old one while its data is not copied, and the copy does not take this file along.
 pub fn host_keys_file() -> PathBuf {
     prefs::new_data_dir().join(host_keys::FILE_NAME)

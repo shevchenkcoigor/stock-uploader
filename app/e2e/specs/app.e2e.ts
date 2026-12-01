@@ -1,6 +1,6 @@
 import { $, $$, browser, expect } from '@wdio/globals'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -42,7 +42,8 @@ async function answerNextDialog(answer: 'Yes' | 'Принять ключ' | 'Н�
   await browser.execute((reply: string) => {
     const watched = window as WatchedWindow
     delete watched.e2eDialog
-    const original = window.fetch
+    // kept aside, so arming again replaces an answer that no dialog took
+    const original = (watched.e2eFetch ??= window.fetch.bind(window))
     window.fetch = (input, init) => {
       if (!String(input).includes('dialog%7Cmessage')) return original(input, init)
       window.fetch = original
@@ -63,6 +64,24 @@ async function dialogRequest() {
 }
 
 const dialogText = async () => String((await dialogRequest()).message)
+const dialogShown = () => browser.execute(() => (window as WatchedWindow).e2eDialog !== undefined)
+
+// SHA-256 of nothing: well formed, and no server key has it
+const OTHER_FINGERPRINT = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU'
+const writeHostKeys = (hosts: Record<string, string>) => writeFileSync(hostKeysFile, JSON.stringify({ hosts }))
+const rememberedKeys = () => (JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: Record<string, string> }).hosts
+
+function loggedEvents() {
+  const db = new DatabaseSync(database, { readOnly: true })
+  try {
+    return db
+      .prepare('SELECT message, level FROM events ORDER BY id')
+      .all()
+      .map((row) => ({ message: String(row.message), level: String(row.level) }))
+  } finally {
+    db.close()
+  }
+}
 
 const pictureHashes = () =>
   pictureNames.map((name) => createHash('sha256').update(readFileSync(join(pictures, name))).digest('hex'))
@@ -86,7 +105,7 @@ function storedFiles() {
   }
 }
 
-type WatchedWindow = Window & { e2eErrors?: string[]; e2eDialog?: string }
+type WatchedWindow = Window & { e2eErrors?: string[]; e2eDialog?: string; e2eFetch?: typeof fetch }
 
 /** Collects what would otherwise only show in the web inspector: uncaught errors and console errors. */
 async function watchErrors() {
@@ -110,6 +129,7 @@ describe('the app window', () => {
   const editedTitle = 'A bronze statue near a fountain'
   let originals: string[] = []
   let server: SftpServer
+  const address = () => `127.0.0.1:${server.port}`
 
   before(async () => {
     server = await startSftpServer()
@@ -238,39 +258,55 @@ describe('the app window', () => {
     })
   })
 
-  it('asks about the server key before anything is sent, and sends nothing when declined', async () => {
+  it('remembers the key of a server seen for the first time on «Проверить SFTP», without a dialog', async () => {
+    expect(existsSync(hostKeysFile)).toBe(false)
+    // armed only to notice a dialog: none is expected
+    await answerNextDialog('Не принимать')
+    await button('Проверить SFTP').click()
+    await expectText(`Вход выполнен: ${sftpLogin.user}@${address()}`)
+    await expectText(`Ключ сервера ${address()} запомнен: ${server.fingerprint}`)
+
+    expect(await dialogShown()).toBe(false)
+    expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
+    await screenshot('settings-key-remembered')
+  })
+
+  it('stops at a changed server key, and sends nothing when it is declined', async () => {
+    writeHostKeys({ [address()]: OTHER_FINGERPRINT })
+    const stored = readFileSync(hostKeysFile, 'utf8')
+    const passwords = server.passwords()
+
     await openPage('3. Загрузка')
     await answerNextDialog('Не принимать')
     await button('Загрузить').click()
-    await expectText('Ничего не отправлено: ключ сервера не принят.')
+    await expectText('Ничего не отправлено: новый ключ сервера не принят, сохранён прежний.')
 
     // the refusal comes first (the default button), accepting is never what Esc or closing reports
     expect((await dialogRequest()).buttons).toEqual({
       YesNoCancelCustom: ['Не принимать', 'Принять ключ', 'Отмена'],
     })
     const asked = await dialogText()
-    expect(asked).toContain(`127.0.0.1:${server.port}`)
-    expect(asked).toMatch(/SHA256:[A-Za-z0-9+/]{43}/)
-    expect(server.passwords()).toBe(0)
+    expect(asked).toContain(address())
+    expect(asked).toContain(`Был: ${OTHER_FINGERPRINT}`)
+    expect(asked).toContain(`Стал: ${server.fingerprint}`)
+    expect(server.passwords()).toBe(passwords)
     expect(server.opened).toHaveLength(0)
     expect(statuses()).toEqual(['pending', 'pending'])
-    expect(existsSync(hostKeysFile)).toBe(false)
+    expect(readFileSync(hostKeysFile, 'utf8')).toBe(stored)
     await expect(button('Загрузить')).toBeEnabled()
     await expect(button('Пауза')).toBeDisabled()
     await screenshot('upload-key-declined')
   })
 
-  it('can pause a running upload, and not start a second one', async () => {
+  it('uploads once the changed key is accepted; a running upload can be paused, and not doubled', async () => {
     server.hold()
     await openPage('3. Загрузка')
-    // the key was not stored by the declined run, so it is asked about again
+    // the declined key was not stored, so it is asked about again
     await acceptNextKey()
     await button('Загрузить').click()
     await browser.waitUntil(() => server.opened.length === 1)
-    const accepted = Object.entries((JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: object }).hosts)
-    expect(accepted).toHaveLength(1)
-    expect(accepted[0][0]).toBe(`127.0.0.1:${server.port}`)
-    expect(await dialogText()).toContain(String(accepted[0][1]))
+    expect(await dialogText()).toContain(`Стал: ${server.fingerprint}`)
+    expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
     await expect(button('Пауза')).toBeEnabled()
     for (const text of ['Повторить ошибки', 'Загрузить', 'Отметить отправленным']) {
       await expect(button(text)).toBeDisabled()
@@ -288,9 +324,18 @@ describe('the app window', () => {
     await screenshot('upload-paused')
   })
 
-  it('uploads the rest, as copies that carry the title and keywords', async () => {
+  it('uploads the rest to a server seen for the first time without a dialog, as copies with the metadata', async () => {
+    // as if this server had never been connected to
+    writeHostKeys({})
+    await answerNextDialog('Не принимать')
     await button('Загрузить').click()
     await expectText('Загружено: 1 из 1, ошибок: 0')
+    expect(await dialogShown()).toBe(false)
+    expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
+    expect(loggedEvents()).toContainEqual({
+      message: `remembered host key of ${address()}: ${server.fingerprint}`,
+      level: 'info',
+    })
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
     // each file went out once: the one sent before the pause was not sent again
     expect([...server.opened].sort()).toEqual(pictureNames)
@@ -307,10 +352,14 @@ describe('the app window', () => {
     await screenshot('upload-done')
   })
 
-  it('checks the SFTP login without asking again about the accepted key', async () => {
+  it('checks the SFTP login without asking about the remembered key', async () => {
     await openPage('Настройки')
+    await answerNextDialog('Не принимать')
     await button('Проверить SFTP').click()
-    await expectText(`Вход выполнен: ${sftpLogin.user}@127.0.0.1:${server.port}`)
+    await expectText(`Вход выполнен: ${sftpLogin.user}@${address()}`)
+    // the line about a newly remembered key was for the first check only
+    await expect(visiblePage()).not.toHaveText(expect.stringContaining('запомнен'))
+    expect(await dialogShown()).toBe(false)
     await openPage('3. Загрузка')
   })
 

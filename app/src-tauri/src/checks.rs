@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::core::env;
-use crate::core::host_keys::{self, HostKeyPrompt};
+use crate::core::host_keys::{self, HostKeyPrompt, RememberedKey};
 use crate::core::sftp::{self, ConnectError};
 use crate::error::{AppError, AppResult};
 use crate::settings::{claude_path_setting, host_keys_file, sftp_login};
@@ -94,7 +94,7 @@ pub enum SftpCheck {
     Ok {
         message: String,
     },
-    /// The user has to accept the server's key before the password is sent.
+    /// The server's key has changed: the user has to accept it before the password is sent.
     HostKey {
         prompt: HostKeyPrompt,
     },
@@ -108,19 +108,43 @@ pub async fn check_sftp() -> AppResult<SftpCheck> {
 /// Connects and logs in without transferring anything.
 fn run_check_sftp() -> AppResult<SftpCheck> {
     let login = sftp_login()?;
-    match sftp::log_in(&login.as_login(), &host_keys_file(), NETWORK_TIMEOUT) {
-        Ok(_session) => Ok(SftpCheck::Ok {
-            message: format!("Вход выполнен: {}@{}:{}", login.user, login.host, login.port),
-        }),
+    let mut remembered = None;
+    let outcome = sftp::log_in(&login.as_login(), &host_keys_file(), NETWORK_TIMEOUT, &mut |key| {
+        remembered = Some(key);
+    });
+    match outcome {
+        Ok(_session) => {
+            let message = format!("Вход выполнен: {}@{}:{}", login.user, login.host, login.port);
+            Ok(SftpCheck::Ok { message: with_remembered(message, remembered.as_ref()) })
+        }
         Err(ConnectError::HostKey(prompt)) => Ok(SftpCheck::HostKey { prompt }),
-        Err(ConnectError::Failed(error)) => Err(AppError::Check(capitalized(&error))),
+        // a refused password leaves the first key stored, so its fingerprint is shown here too
+        Err(ConnectError::Failed(error)) => {
+            Err(AppError::Check(with_remembered(capitalized(&error), remembered.as_ref())))
+        }
     }
 }
 
-/// Remembers the server key the user was shown and accepted; the next connection is verified against it.
+/// Adds the fingerprint of a key remembered on this very connection to what the window shows.
+fn with_remembered(message: String, remembered: Option<&RememberedKey>) -> String {
+    match remembered {
+        Some(RememberedKey { host, port, fingerprint }) => {
+            format!("{message}\nКлюч сервера {host}:{port} запомнен: {fingerprint}")
+        }
+        None => message,
+    }
+}
+
+/// Stores the changed server key the user was shown and accepted; the next connection is verified against it.
 #[tauri::command]
-pub fn trust_sftp_host_key(host: String, port: u16, fingerprint: String) -> AppResult<()> {
-    host_keys::trust(&host_keys_file(), &host, port, &fingerprint).map_err(|error| AppError::Check(capitalized(&error)))
+pub async fn trust_sftp_host_key(host: String, port: u16, fingerprint: String) -> AppResult<()> {
+    // off the UI thread: saving waits for the file lock
+    tauri::async_runtime::spawn_blocking(move || {
+        host_keys::trust(&host_keys_file(), &host, port, &fingerprint)
+            .map_err(|error| AppError::Check(capitalized(&error)))
+    })
+    .await
+    .map_err(|error| AppError::Check(error.to_string()))?
 }
 
 /// The core's messages continue a sentence; shown alone they start one.
@@ -143,11 +167,18 @@ mod tests {
             port: 22,
             key_type: "ssh-rsa".into(),
             fingerprint: "SHA256:new".into(),
-            previous_fingerprint: Some("SHA256:old".into()),
+            previous_fingerprint: "SHA256:old".into(),
         };
         let asked = serde_json::to_value(SftpCheck::HostKey { prompt }).unwrap();
         assert_eq!(asked["kind"], "hostKey");
         assert_eq!(asked["prompt"]["previousFingerprint"], "SHA256:old");
+    }
+
+    #[test]
+    fn a_newly_remembered_key_is_named_in_the_message() {
+        assert_eq!(with_remembered("ok".into(), None), "ok");
+        let key = RememberedKey { host: "h".into(), port: 22, fingerprint: "SHA256:first".into() };
+        assert_eq!(with_remembered("ok".into(), Some(&key)), "ok\nКлюч сервера h:22 запомнен: SHA256:first");
     }
 
     #[test]

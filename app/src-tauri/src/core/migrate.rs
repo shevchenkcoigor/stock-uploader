@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_server_keys_in_the_new_folder_do_not_count_as_data_and_survive_the_copy() {
+    fn remembered_server_keys_in_the_new_folder_do_not_count_as_data_and_survive_the_copy() {
         let root = tempfile::tempdir().unwrap();
         let (old, new) = old_data(root.path());
         let keys = new.join(host_keys::FILE_NAME);
