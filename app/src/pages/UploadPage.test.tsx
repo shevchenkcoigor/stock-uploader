@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { HostKeyPrompt, PrepareReport, QueueFile, SubmittedReport, UploadReport } from '../lib/api'
@@ -315,6 +315,28 @@ describe('Upload page', () => {
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 2. Уже на SFTP, не загружаются повторно: 0')
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
     expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  test('the row menu opens the file, and a failed open is shown', async () => {
+    fakeBackend()
+    renderPage()
+    fireEvent.contextMenu(await screen.findByText('a.jpg'))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Открыть', 'Показать в папке', 'Скопировать путь'])
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === 'open_path') throw new Error('Файл не найден')
+      return base?.(command, args)
+    })
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Открыть' }))
+    expect(await screen.findByText(/Файл не найден/)).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('open_path', { path: '/r/a.jpg' })
+  })
+
+  test('double click on a row opens the file', async () => {
+    fakeBackend()
+    renderPage()
+    await userEvent.dblClick(await screen.findByText('a.jpg'))
+    expect(invoke).toHaveBeenCalledWith('open_path', { path: '/r/a.jpg' })
   })
 
   test('upload prepares the copies first, then sends them, then allows marking as submitted', async () => {

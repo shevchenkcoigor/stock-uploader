@@ -2,9 +2,9 @@ import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
+import { openFile, useFileMenu } from '../components/useFileMenu'
 import { Thumb } from '../components/Thumb'
 import {
-  filesApi,
   uploadApi,
   type PortalGroupEvent,
   type PortalGroupResult,
@@ -345,7 +345,9 @@ export function UploadPage({ active }: PageProps) {
     setSort((now) => ({ field, descending: now.field === field && !now.descending }))
     setPage(0)
   }
-  const open = (path: string) => void filesApi.open(path).catch(() => undefined)
+  const failOpen = (reason: string) => say(reason, true)
+  const open = (path: string) => openFile(path, failOpen)
+  const fileMenu = useFileMenu(failOpen)
 
   return (
     <div className="flex h-full flex-col gap-4 p-6">
@@ -474,7 +476,13 @@ export function UploadPage({ active }: PageProps) {
               {visible.map((row) => {
                 const view = STATE_VIEWS[row.state]
                 return (
-                  <tr key={row.filename} className="border-b border-line" style={{ height: THUMB_SIDE + ROW_PADDING }}>
+                  <tr
+                    key={row.filename}
+                    className="select-none border-b border-line hover:bg-sunken"
+                    style={{ height: THUMB_SIDE + ROW_PADDING }}
+                    onDoubleClick={() => open(row.path)}
+                    onContextMenu={fileMenu.open(row.path)}
+                  >
                     <td className="px-2">
                       <div className="flex items-center gap-2">
                         {uploadedSet.has(row.filename) ? (
@@ -489,7 +497,7 @@ export function UploadPage({ active }: PageProps) {
                           <span aria-hidden className="inline-block w-[13px] shrink-0" />
                         )}
                         <Thumb key={row.path} path={row.path} side={THUMB_SIDE} />
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path} onDoubleClick={() => open(row.path)}>
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path}>
                           {row.filename}
                         </span>
                       </div>
@@ -512,6 +520,7 @@ export function UploadPage({ active }: PageProps) {
               })}
             </tbody>
           </table>
+          {fileMenu.menu}
         </div>
 
         <Pager total={ordered.length} pageSize={PAGE_SIZE} page={shownPage} onPage={setPage} />

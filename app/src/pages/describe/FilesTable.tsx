@@ -1,3 +1,4 @@
+import { useFileMenu } from '../../components/useFileMenu'
 import { EditableCell } from '../../components/EditableCell'
 import { StatusMenu } from '../../components/StatusMenu'
 import { Thumb } from '../../components/Thumb'
@@ -33,6 +34,10 @@ const COLUMN_CLASSES: Partial<Record<SortField, string>> = {
   status: 'w-[150px]',
 }
 
+/** An interactive cell: its clicks, double clicks and right clicks must not reach the row. */
+const stop = (event: { stopPropagation: () => void }) => event.stopPropagation()
+const ISOLATED = { onClick: stop, onDoubleClick: stop, onContextMenu: stop }
+
 interface Props {
   rows: FileRow[]
   selected: string
@@ -48,14 +53,17 @@ interface Props {
   onSave: (filename: string, title: string, keywords: string[], category: string, contentType?: ContentType) => void
   onStatus: (filename: string, status: string) => void
   onOpen: (path: string) => void
+  onError: (reason: string) => void
 }
 
 export function FilesTable(props: Props) {
   const { rows, selected, marked, allState, dims, thumbSide, sort, onSort } = props
   const nameWidth = NAME_COLUMN_BASE + thumbSide
   const twoLines = thumbSide >= TWO_LINE_THUMB
+  const fileMenu = useFileMenu(props.onError)
   return (
     <div className="@container">
+      {fileMenu.menu}
       <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: nameWidth + OTHER_COLUMNS_MIN }}>
         <thead className="sticky top-0 z-10 bg-surface text-left text-xs text-ink-muted">
           <tr>
@@ -94,7 +102,9 @@ export function FilesTable(props: Props) {
               key={row.filename}
               aria-selected={row.filename === selected}
               onClick={(event) => props.onSelect(row.filename, { meta: event.metaKey || event.ctrlKey, shift: event.shiftKey })}
-              className={`border-b border-line ${row.filename === selected ? 'bg-accent-soft' : marked.has(row.filename) ? 'bg-sunken' : 'hover:bg-sunken'}`}
+              onDoubleClick={() => props.onOpen(row.path)}
+              onContextMenu={fileMenu.open(row.path)}
+              className={`select-none border-b border-line ${row.filename === selected ? 'bg-accent-soft' : marked.has(row.filename) ? 'bg-sunken' : 'hover:bg-sunken'}`}
               style={{ height: thumbSide + ROW_PADDING }}
             >
               <td className="px-2">
@@ -103,21 +113,17 @@ export function FilesTable(props: Props) {
                     type="checkbox"
                     aria-label={`Отметить ${row.filename}`}
                     checked={marked.has(row.filename)}
-                    onClick={(event) => event.stopPropagation()}
+                    {...ISOLATED}
                     onChange={() => props.onToggleMark(row.filename)}
                     className="size-4 shrink-0 accent-accent"
                   />
                   <Thumb key={row.path} path={row.path} side={thumbSide} />
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-xs"
-                    title={row.path}
-                    onDoubleClick={() => props.onOpen(row.path)}
-                  >
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path}>
                     {row.filename}
                   </span>
                 </div>
               </td>
-              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+              <td className="px-1" {...ISOLATED}>
                 <EditableCell
                   value={row.title}
                   placeholder="Нет заголовка"
@@ -125,7 +131,7 @@ export function FilesTable(props: Props) {
                   onCommit={(title) => props.onSave(row.filename, title.trim(), row.keywords, row.category)}
                 />
               </td>
-              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+              <td className="px-1" {...ISOLATED}>
                 <EditableCell
                   value={row.keywords.join(', ')}
                   placeholder="Нет ключевых слов"
@@ -133,7 +139,7 @@ export function FilesTable(props: Props) {
                   onCommit={(text) => props.onSave(row.filename, row.title, parseKeywords(text), row.category)}
                 />
               </td>
-              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+              <td className="px-1" {...ISOLATED}>
                 <select
                   value={row.category}
                   aria-label="Категория"
@@ -150,7 +156,7 @@ export function FilesTable(props: Props) {
                   ))}
                 </select>
               </td>
-              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+              <td className="px-1" {...ISOLATED}>
                 <select
                   value={row.contentType}
                   aria-label="Тип файла"
@@ -166,7 +172,7 @@ export function FilesTable(props: Props) {
               </td>
               <td className="px-2 text-ink-muted @max-[1000px]:hidden">{resolutionText(dims[row.path])}</td>
               <td className="px-2 text-ink-muted @max-[1000px]:hidden">{formatSize(row.size)}</td>
-              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+              <td className="px-1" {...ISOLATED}>
                 <StatusMenu status={row.status} onPick={(status) => props.onStatus(row.filename, status)} />
               </td>
             </tr>
