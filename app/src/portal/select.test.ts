@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import FIXTURE from './__fixtures__/uploads-page.html?raw'
 import { fillSelected, type FillOptions, type Timing } from './fill'
-import { selectFiles } from './select'
+import { selectFiles, type ModifierMemory } from './select'
 
-const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5 }
+const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5, stableMs: 30, panelMs: 400 }
 const IDS = ['1000000001', '1000000002']
 let names: Record<string, string> = {}
 
@@ -15,8 +15,11 @@ const selection = () => tileEls().map((item) => item.getAttribute('aria-selected
 const idOf = (item: Element) => /_F_(\d+)_/.exec(item.querySelector('img')?.getAttribute('src') ?? '')?.[1] ?? ''
 
 interface Behaviour {
-  /** A click replaces the selection (plain click) or toggles one tile (ctrl-click like). */
-  mode: 'replace' | 'toggle'
+  /**
+   * toggle: every click toggles one tile. replace: every click replaces the selection. meta-adds and
+   * ctrl-adds: a plain click replaces, and only that modifier key adds or removes a tile.
+   */
+  mode: 'replace' | 'toggle' | 'meta-adds' | 'ctrl-adds' | 'shift-adds'
   /** The grid is rebuilt after each click, dropping the old elements. */
   rerender?: boolean
   /** The footer follows the selection after this many ms. */
@@ -40,8 +43,14 @@ function wirePortal({ mode, rerender = false, footerDelayMs = 0 }: Behaviour): v
     if (!clicked) return
     const id = idOf(clicked)
     const was = new Set(tileEls().filter((item) => item.getAttribute('aria-selected') === 'true').map(idOf))
-    const next = mode === 'replace' ? new Set(was.size === 1 && was.has(id) ? [] : [id]) : new Set(was)
-    if (mode === 'toggle') {
+    const click = event as MouseEvent
+    const adds =
+      mode === 'toggle' ||
+      (mode === 'meta-adds' && click.metaKey) ||
+      (mode === 'ctrl-adds' && click.ctrlKey) ||
+      (mode === 'shift-adds' && click.shiftKey)
+    const next = adds ? new Set(was) : new Set(was.size === 1 && was.has(id) ? [] : [id])
+    if (adds) {
       if (was.has(id)) next.delete(id)
       else next.add(id)
     }
@@ -60,6 +69,9 @@ const cases: Behaviour[] = [
   { mode: 'replace' },
   { mode: 'toggle', rerender: true, footerDelayMs: 15 },
   { mode: 'replace', rerender: true, footerDelayMs: 15 },
+  { mode: 'meta-adds' },
+  { mode: 'ctrl-adds', rerender: true, footerDelayMs: 15 },
+  { mode: 'shift-adds' },
 ]
 
 describe('selectFiles', () => {
@@ -77,14 +89,28 @@ describe('selectFiles', () => {
         expect(selection()).toEqual([false, true])
         const both = selectFiles(document, ['sample_one.jpeg', 'my photo (2).jpeg'], [], FAST)
         if (behaviour.mode === 'replace') {
-          // a plain click cannot select two files: it fails readably instead of filling the wrong ones
-          await expect(both).rejects.toThrow(/не совпал/)
+          // no modifier adds a tile: it fails readably instead of filling the wrong ones
+          await expect(both).rejects.toThrow(/пробовал: Cmd, Ctrl, Shift/)
           return
         }
         await both
         expect(selection()).toEqual([true, true])
         await selectFiles(document, ['sample_one.jpeg'], [], FAST)
         expect(selection()).toEqual([true, false])
+      })
+
+      it('drops unwanted selected tiles and keeps the modifier that worked', async () => {
+        const memory: ModifierMemory = {}
+        const cache = new Map<string, string>()
+        if (behaviour.mode === 'replace') return
+        await selectFiles(document, ['sample_one.jpeg', 'my photo (2).jpeg'], [], FAST, cache, memory)
+        expect(selection()).toEqual([true, true])
+        const expectedKey = { 'meta-adds': 'metaKey', 'ctrl-adds': 'ctrlKey', 'shift-adds': 'shiftKey' }[behaviour.mode as string]
+        if (expectedKey) expect(memory.working).toBe(expectedKey)
+        await selectFiles(document, ['my photo (2).jpeg'], [], FAST, cache, memory)
+        expect(selection()).toEqual([false, true])
+        await selectFiles(document, ['sample_one.jpeg', 'my photo (2).jpeg'], [], FAST, cache, memory)
+        expect(selection()).toEqual([true, true])
       })
 
       it('names the files missing from the page and says only that page is searched', async () => {
@@ -96,7 +122,7 @@ describe('selectFiles', () => {
       it('rejects a name shown by two tiles', async () => {
         names[IDS[1]] = 'sample_one.jpeg'
         await expect(selectFiles(document, ['sample_one.jpeg', 'x.jpeg'], [], FAST)).rejects.toThrow(/нет файлов/)
-        await expect(selectFiles(document, ['sample_one.jpeg'], [], FAST)).resolves.toBeUndefined()
+        await expect(selectFiles(document, ['sample_one.jpeg'], [], FAST)).resolves.toEqual([IDS[0]])
       })
 
       it('reports a step per probe and per click', async () => {
@@ -104,6 +130,26 @@ describe('selectFiles', () => {
         await selectFiles(document, ['my photo (2).jpeg'], steps, FAST)
         expect(steps.filter((step) => step.startsWith('проверен файл'))).toHaveLength(2)
         expect(steps.at(-1)).toBe('выбрано файлов: 1')
+      })
+
+      it('does not probe again with a warm name cache', async () => {
+        const cache = new Map<string, string>()
+        await selectFiles(document, ['my photo (2).jpeg'], [], FAST, cache)
+        expect(cache.size).toBe(2)
+        let clicks = 0
+        grid().addEventListener('click', () => clicks++, true)
+        const steps: string[] = []
+        await selectFiles(document, ['sample_one.jpeg'], steps, FAST, cache)
+        expect(steps.some((step) => step.startsWith('проверен файл'))).toBe(false)
+        expect(selection()).toEqual([true, false])
+        // only the clicks that change the selection, no probing of other tiles
+        expect(clicks).toBeLessThanOrEqual(2)
+      })
+
+      it('ignores a cached id whose tile is gone', async () => {
+        const cache = new Map([['999', 'my photo (2).jpeg']])
+        await selectFiles(document, ['my photo (2).jpeg'], [], FAST, cache)
+        expect(selection()).toEqual([false, true])
       })
 
       it('never clicks Submit or Delete', async () => {
@@ -116,7 +162,7 @@ describe('selectFiles', () => {
       })
 
       it('is used by fillSelected only when files are given', async () => {
-        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false }
+        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false, jobId: 'job-1' }
         const select = document.querySelector<HTMLSelectElement>('select[name="category"]')
         select?.addEventListener('change', () => {
           const button = document.querySelector('button[data-t="content-tagger-category-select"]')

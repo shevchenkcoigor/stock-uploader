@@ -6,6 +6,7 @@ mod describe_cmd;
 mod error;
 mod events;
 mod files;
+mod notification_cmd;
 mod portal_cmd;
 mod prefs;
 mod scan_cmd;
@@ -32,9 +33,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(scan_cmd::ScanControl::default())
         .manage(caption_cmd::CaptionControl::default())
         .manage(upload_cmd::UploadControl::default())
+        .manage(portal_cmd::PortalControl::default())
         .invoke_handler(tauri::generate_handler![
             summary::status_summary,
             events::search_events,
@@ -57,6 +60,8 @@ pub fn run() {
             portal_cmd::portal_open,
             portal_cmd::portal_fill,
             portal_cmd::portal_fill_uploaded,
+            portal_cmd::portal_fill_cancel,
+            notification_cmd::notification_test,
             caption_cmd::caption_models,
             caption_cmd::caption_start,
             caption_cmd::caption_cancel,

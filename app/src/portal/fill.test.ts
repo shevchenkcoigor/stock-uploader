@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import FIXTURE from './__fixtures__/uploads-page.html?raw'
 import { fillSelected, type FillOptions, type Timing } from './fill'
-import { createPortal, install, type StockPortal } from './inject'
+import { createPortal, install, PORTAL_VERSION, type StockPortal } from './inject'
+import type { CancelFlag } from './wait'
 
-const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5 }
-const OPTIONS: FillOptions = { category: 'People', generativeAi: true, fictional: true, save: false }
+const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5, stableMs: 30, panelMs: 400 }
+const OPTIONS: FillOptions = { category: 'People', generativeAi: true, fictional: true, save: false, jobId: 'job-1' }
 
 function el<T extends Element>(selector: string): T {
   const found = document.querySelector<T>(selector)
@@ -68,7 +69,10 @@ describe('fillSelected', () => {
 
   it('clicks Save work only when it is enabled', async () => {
     let saved = 0
-    save().addEventListener('click', () => saved++)
+    save().addEventListener('click', () => {
+      saved++
+      save().disabled = true // like the portal: saving finishes and the button goes grey again
+    })
     expect((await fill({ ...OPTIONS, save: true })).at(-1)).toMatch(/недоступна/)
     expect(saved).toBe(0)
     save().disabled = false
@@ -121,6 +125,121 @@ describe('fillSelected', () => {
     await expect(fill()).rejects.toThrow('флажок «People and Property are fictional» не появился')
   })
 
+  it('waits for the panel to settle before filling, so a late server refill does not win', async () => {
+    // right after the selection the portal re-fills the panel from the server
+    setTimeout(() => {
+      setSelect('10092')
+      ai().checked = false
+    }, 10)
+    const steps = await fill()
+    expect(select().value).toBe('10683')
+    expect(ai().checked && fictional().checked).toBe(true)
+    expect(steps.some((step) => /уже отмечено/.test(step))).toBe(false)
+  })
+
+  it('reads back, refills once when the portal overwrote a value, and then succeeds', async () => {
+    let reverted = false
+    ai().addEventListener('click', () => {
+      if (reverted) return
+      reverted = true
+      // the server answer lands after our click and undoes it
+      setTimeout(() => (ai().checked = false), 5)
+    })
+    const steps = await fill()
+    expect(steps.some((step) => /заполняю ещё раз/.test(step))).toBe(true)
+    expect(ai().checked && fictional().checked).toBe(true)
+    expect(select().value).toBe('10683')
+  })
+
+  it('does not take a stalled thread for a settled panel: a refill queued behind the stall still counts', async () => {
+    setTimeout(() => {
+      const end = Date.now() + 100
+      while (Date.now() < end);
+    }, 2)
+    setTimeout(() => {
+      setSelect('10092')
+      ai().checked = false
+    }, 10)
+    const steps = await fill()
+    expect(select().value).toBe('10683')
+    expect(ai().checked && fictional().checked).toBe(true)
+    expect(steps.some((step) => /заполняю ещё раз/.test(step))).toBe(false)
+  })
+
+  it('fails with expected vs actual when the portal keeps the old value', async () => {
+    select().addEventListener('change', () => {
+      setTimeout(() => {
+        setSelect('10235')
+        button().textContent = 'The Environment'
+      }, 5)
+    })
+    await expect(fill()).rejects.toThrow(/портал не принял значения\. ожидалось: категория «People».*в портале: категория «The Environment»/)
+  })
+
+  it('after Save work the selection collapsing to a subset is fine while the values are right', async () => {
+    save().disabled = false
+    save().addEventListener('click', () => {
+      save().disabled = true
+      // the portal keeps only the first file selected and shows only it
+      el('[data-t="asset-sidebar-footer-file-ids"]').innerHTML = 'File ID(s): 1000000001<span> - </span>Original name(s): sample_one.jpeg'
+    })
+    // both files are selected before the save
+    document.querySelectorAll('[role="option"]').forEach((tile) => tile.setAttribute('aria-selected', 'true'))
+    el('[data-t="asset-sidebar-footer-file-ids"]').innerHTML =
+      'File ID(s): 1000000001, 1000000002<span> - </span>Original name(s): sample_one.jpeg, sample_two.jpeg'
+    const steps = await fill({ ...OPTIONS, save: true })
+    expect(steps.at(-1)).toBe('после Save work в панели осталась часть файлов, значения проверены')
+  })
+
+  it('after Save work a subset with wrong values still fails', async () => {
+    save().disabled = false
+    save().addEventListener('click', () => {
+      save().disabled = true
+      setTimeout(() => {
+        setSelect('10235')
+        button().textContent = 'The Environment'
+      }, 5)
+    })
+    await expect(fill({ ...OPTIONS, save: true })).rejects.toThrow(/после Save work портал показывает другое.*The Environment/)
+  })
+
+  it('after Save work a selection with other or no files is not rechecked but succeeds', async () => {
+    save().disabled = false
+    save().addEventListener('click', () => {
+      save().disabled = true
+      el('[data-t="asset-sidebar-footer-file-ids"]').textContent = ''
+    })
+    const steps = await fill({ ...OPTIONS, save: true })
+    expect(steps.at(-1)).toBe('после Save work выбор изменился, значения не перепроверены')
+  })
+
+  it('treats a vanished Save work button as finished and skips the recheck', async () => {
+    save().disabled = false
+    save().addEventListener('click', () => {
+      // the portal clears the selection and hides the panel after saving
+      el('[data-t="content-side-panel"]').remove()
+    })
+    const steps = await fill({ ...OPTIONS, save: true })
+    expect(steps.at(-2)).toBe('Save work нажата, сохранено')
+    expect(steps.at(-1)).toBe('после Save work выбор изменился, значения не перепроверены')
+  })
+
+  it('fails when Save work never finishes', async () => {
+    save().disabled = false
+    await expect(fill({ ...OPTIONS, save: true })).rejects.toThrow(/Save work не завершилась/)
+  })
+
+  it('unticks generative AI when it was requested off', async () => {
+    ai().checked = true
+    await fill({ ...OPTIONS, generativeAi: false, fictional: false })
+    expect(ai().checked).toBe(false)
+  })
+
+  it('fails when the footer shows other files than the selection', async () => {
+    el('[data-t="asset-sidebar-footer-file-ids"]').textContent = 'File ID(s): 999<span> - </span>Original name(s): x.jpeg'
+    await expect(fill()).rejects.toThrow(/показывает другие файлы/)
+  })
+
   it('fails on a page without the portal', async () => {
     document.body.innerHTML = '<p>hello</p>'
     await expect(fill()).rejects.toThrow(/не та страница/)
@@ -142,6 +261,7 @@ describe('fillSelected', () => {
       true,
     )
     save().disabled = false
+    save().addEventListener('click', () => (save().disabled = true))
     await fill({ ...OPTIONS, save: true })
     await fill({ ...OPTIONS, category: 'Animals', fictional: false })
     await fill({ ...OPTIONS, generativeAi: false, fictional: false })
@@ -156,6 +276,67 @@ async function settled(portal: StockPortal): Promise<{ status: string; steps: st
   return JSON.parse(portal.state())
 }
 
+describe('cancelling', () => {
+  beforeEach(() => {
+    document.body.innerHTML = FIXTURE
+    ai().checked = false
+    followSelect()
+  })
+
+  const footer = () => el('[data-t="asset-sidebar-footer-file-ids"]')
+  const GOOD_FOOTER = 'File ID(s): 1000000001<span> - </span>Original name(s): sample_one.jpeg'
+
+  it('stops a job that is waiting for the panel, with the error «отменено»', async () => {
+    footer().textContent = 'File ID(s): 999' // the panel never shows the selected file, so the job waits
+    const portal = createPortal(document)
+    portal.run(OPTIONS)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(JSON.parse(portal.state()).status).toBe('running')
+    portal.cancel()
+    const state = await settled(portal)
+    expect(state).toMatchObject({ jobId: 'job-1', status: 'error', error: 'отменено' })
+  })
+
+  it('never clicks Save work once cancelled before it', async () => {
+    let saved = 0
+    save().disabled = false
+    save().addEventListener('click', () => saved++)
+    const flag: CancelFlag = { cancelled: false }
+    // the cancel arrives while the category is being set, well before Save work
+    select().addEventListener('change', () => (flag.cancelled = true))
+    await expect(fillSelected(document, { ...OPTIONS, save: true }, [], { ...FAST, cancel: flag })).rejects.toThrow('отменено')
+    expect(saved).toBe(0)
+  })
+
+  it('does not ignore run() while a job is running: the old one is cancelled and the new one has its own state', async () => {
+    let saved = 0
+    save().disabled = false
+    save().addEventListener('click', () => {
+      saved++
+      save().disabled = true
+    })
+    footer().textContent = 'File ID(s): 999' // the first job hangs waiting for the panel
+    const portal = createPortal(document)
+    portal.run({ ...OPTIONS, jobId: 'first', save: true })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    footer().innerHTML = GOOD_FOOTER // the panel is fine for the second job
+    portal.run({ ...OPTIONS, jobId: 'second', save: true })
+    expect(JSON.parse(portal.state())).toMatchObject({ jobId: 'second', status: 'running', steps: [] })
+    const state = await settled(portal)
+    expect(state).toMatchObject({ jobId: 'second', status: 'done' })
+    // only the second job saved
+    expect(saved).toBe(1)
+  })
+
+  it('reports the jobId of the job it describes', async () => {
+    const portal = createPortal(document)
+    portal.run({ ...OPTIONS, jobId: 'abc' })
+    expect(JSON.parse(portal.state()).jobId).toBe('abc')
+    expect((await settled(portal)).status).toBe('done')
+    expect(JSON.parse(portal.state()).jobId).toBe('abc')
+  })
+})
+
 describe('window.__stockPortal job', () => {
   beforeEach(() => {
     document.body.innerHTML = FIXTURE
@@ -165,7 +346,7 @@ describe('window.__stockPortal job', () => {
 
   it('returns at once, then reports steps and the final status as JSON', async () => {
     const portal = createPortal(document)
-    expect(JSON.parse(portal.state())).toEqual({ status: 'idle', steps: [] })
+    expect(JSON.parse(portal.state())).toEqual({ jobId: '', status: 'idle', steps: [] })
     portal.run(OPTIONS)
     expect(JSON.parse(portal.state()).status).toBe('running')
     const state = await settled(portal)
@@ -180,6 +361,21 @@ describe('window.__stockPortal job', () => {
     const state = await settled(portal)
     expect(state.status).toBe('error')
     expect(state.error).toMatch(/не та страница/)
+  })
+
+  it('replaces an older or unversioned object that is not running, keeps one that is', () => {
+    const old = { state: () => JSON.stringify({ status: 'idle', steps: [] }), run: () => undefined, cancel: () => undefined }
+    const target: { __stockPortal?: StockPortal } = { __stockPortal: old as unknown as StockPortal }
+    install(target, document)
+    expect(target.__stockPortal).not.toBe(old)
+    expect(target.__stockPortal?.version).toBe(PORTAL_VERSION)
+    const stuck = { ...old, state: () => JSON.stringify({ status: 'running', steps: [] }) }
+    const busy: { __stockPortal?: StockPortal } = { __stockPortal: stuck as unknown as StockPortal }
+    install(busy, document)
+    expect(busy.__stockPortal).toBe(stuck)
+    const broken: { __stockPortal?: StockPortal } = { __stockPortal: {} as StockPortal }
+    install(broken, document)
+    expect(broken.__stockPortal?.version).toBe(PORTAL_VERSION)
   })
 
   it('keeps the running job when the script is evaluated again', async () => {

@@ -25,6 +25,23 @@ const messageText = (row: EventRow) => (row.filename ? `${row.filename}: ${row.m
 const controlClass =
   'h-8 rounded-md border border-line-strong bg-surface px-2 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent'
 
+/**
+ * A one-line message as is. A multi-line one (the portal fill writes its steps this way) shows its first
+ * line and keeps the rest in a collapsed block, which scrolls instead of growing past the table.
+ */
+function MessageCell({ text }: { text: string }) {
+  const [first, ...rest] = text.split('\n')
+  if (rest.length === 0) return <>{text}</>
+  return (
+    <details>
+      <summary className="cursor-pointer">{first}</summary>
+      <div className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-sunken p-2 font-mono text-[11px] text-ink-muted">
+        {rest.join('\n')}
+      </div>
+    </details>
+  )
+}
+
 export function LogPage({ active }: PageProps) {
   const [text, setText] = useState('')
   const [level, setLevel] = useState<string | null>(null)
@@ -105,7 +122,9 @@ export function LogPage({ active }: PageProps) {
                   {LEVEL_LABEL[row.level] ?? row.level}
                 </td>
                 <td className="px-3 py-1.5">{row.command}</td>
-                <td className="select-text break-words px-3 py-1.5">{messageText(row)}</td>
+                <td className="select-text break-words px-3 py-1.5">
+                  <MessageCell text={messageText(row)} />
+                </td>
               </tr>
             ))}
           </tbody>

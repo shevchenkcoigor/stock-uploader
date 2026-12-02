@@ -1,5 +1,6 @@
 import { open } from '@tauri-apps/plugin-dialog'
 import { CheckButton } from '../components/CheckResult'
+import { NotificationsSection } from '../components/NotificationsSection'
 import { UpdateSection } from '../components/UpdateSection'
 import { Button, Field, NumberInput, Section, Segmented, TextInput } from '../components/form'
 import { settingsApi, type ThemeMode } from '../lib/api'
@@ -148,6 +149,8 @@ export function SettingsPage() {
         <Section title="Внешний вид">
           <Segmented value={draft.theme} options={THEMES} onChange={(theme) => change({ theme })} />
         </Section>
+
+        <NotificationsSection />
 
         <UpdateSection />
       </div>

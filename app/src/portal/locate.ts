@@ -73,6 +73,8 @@ const SELECT_ALL_TEXT = 'Select All'
 const THUMBNAIL_ID = /\/\d+_F_(\d+)_[^/?]+\.jpg(?:\?|$)/
 const FILE_IDS_TEXT = /^File ID\(s\):\s*(\d+(?:\s*,\s*\d+)*)\s*-\s*Original name\(s\):\s*(.+)$/
 
+const FOOTER_IDS_TEXT = /^File ID\(s\):\s*(\d+(?:\s*,\s*\d+)*)/
+
 function tileOf(element: HTMLElement): Tile | null {
   const src = element.querySelector(SELECTORS.thumbnail)?.getAttribute('src') ?? ''
   const fileId = THUMBNAIL_ID.exec(src)?.[1]
@@ -113,6 +115,16 @@ function fileIdsOf(doc: Document): FileIds | null {
   const originalNames = match[2].split(',').map((name) => name.trim())
   if (originalNames.length !== ids.length || originalNames.includes('')) return null
   return { ids, originalNames, unverifiedList: true }
+}
+
+/**
+ * File ids the side panel footer lists, whatever the names look like; null when the footer shows none.
+ * Only the ids are read, so this works for several files without pairing them with names.
+ */
+export function footerFileIds(doc: Document): string[] | null {
+  const text = doc.querySelector(SELECTORS.fileIds)?.textContent?.trim() ?? ''
+  const match = FOOTER_IDS_TEXT.exec(text)
+  return match ? match[1].split(',').map((id) => id.trim()) : null
 }
 
 export function locatePortal(doc: Document): PortalElements {

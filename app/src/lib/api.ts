@@ -78,6 +78,14 @@ export const settingsApi = {
     invoke<void>('trust_sftp_host_key', { host, port, fingerprint }),
 }
 
+export const notificationApi = {
+  /**
+   * Rejects with a Russian message when the notification cannot be shown. With `delaySecs` it comes later,
+   * so the app can be switched away from first.
+   */
+  test: (delaySecs?: number) => invoke<void>('notification_test', { delaySecs }),
+}
+
 export interface ProblemFile {
   path: string
   error: string
@@ -183,8 +191,19 @@ export const uploadApi = {
   openPortal: () => invoke<void>('portal_open'),
   fillPortal: (options: PortalFillOptions) => invoke<PortalFillResult>('portal_fill', { ...options }),
   /** Fills every uploaded file in the portal by its own category, one result per category. */
-  fillPortalUploaded: (options: { generativeAi: boolean; fictional: boolean; save: boolean }) =>
+  fillPortalUploaded: (options: { generativeAi: boolean; fictional: boolean; save: boolean; waitMinutes: number }) =>
     invoke<PortalGroupResult[]>('portal_fill_uploaded', { ...options }),
+  /** Stops a running fill, including the wait for the files to appear in the portal. */
+  cancelPortalFill: () => invoke<void>('portal_fill_cancel'),
+}
+
+/** Payload of the `portal-group` event: sent at the start and the end of each group. */
+export interface PortalGroupEvent {
+  category: string
+  /** Flat SFTP file names, as the upload page lists them. */
+  files: string[]
+  status: 'running' | 'done' | 'error'
+  error?: string | null
 }
 
 export interface PortalGroupResult {

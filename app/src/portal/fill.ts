@@ -1,8 +1,9 @@
 // Fills the side panel for the CURRENT selection of the uploads page: category, the two AI checkboxes and,
 // on request, Save work. It never clicks Submit or anything that deletes; those elements are not reachable
 // from here (locate.ts hands out no handle to them).
-import { selectFiles } from './select'
-import { locatePortal, preflightPanel, preflightPage, type CategoryControl } from './locate'
+import { selectFiles, type ModifierMemory, type NameCache } from './select'
+import { sleep, throwIfCancelled, waitFor, type CancelFlag } from './wait'
+import { footerFileIds, locatePortal, preflightPanel, preflightPage, type CategoryControl } from './locate'
 
 export interface FillOptions {
   readonly category: string
@@ -11,6 +12,8 @@ export interface FillOptions {
   readonly save: boolean
   /** Portal file names to select first; absent means the current selection is used. */
   readonly files?: readonly string[]
+  /** Unique per group run; the page echoes it in its state so Rust knows whose state it reads. */
+  readonly jobId: string
 }
 
 export interface Timing {
@@ -19,23 +22,17 @@ export interface Timing {
   /** How long the fictional checkbox may take to appear after generative AI is ticked. */
   readonly fictionalMs: number
   readonly pollMs: number
+  /** The panel must show the same values for this long before it counts as settled. */
+  readonly stableMs: number
+  /** How long the panel may take to show the selected files and settle, or Save work to finish. */
+  readonly panelMs: number
+  /** Stops the job at its next step or poll with the error «отменено». */
+  readonly cancel?: CancelFlag
 }
 
-export const DEFAULT_TIMING: Timing = { settleMs: 1500, fictionalMs: 5000, pollMs: 50 }
+export const DEFAULT_TIMING: Timing = { settleMs: 1500, fictionalMs: 5000, pollMs: 50, stableMs: 600, panelMs: 10000 }
 
 const OPTION_LIST = '[role="listbox"]:not([data-t="assets-content-grid"]) [role="option"]'
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-async function waitFor<T>(find: () => T | null | undefined | false, timeoutMs: number, pollMs: number): Promise<T | null> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const found = find()
-    if (found) return found
-    if (Date.now() >= deadline) return null
-    await sleep(pollMs)
-  }
-}
 
 function selectCategory(doc: Document): CategoryControl {
   const category = locatePortal(doc).category
@@ -58,27 +55,29 @@ function categoryTaken(control: CategoryControl, name: string, value: string): b
   return control.select.value === value && label(control) === name
 }
 
-async function chooseByButton(doc: Document, control: CategoryControl, name: string): Promise<void> {
+async function chooseByButton(doc: Document, control: CategoryControl, name: string, timing: Timing): Promise<void> {
   control.button.click()
   const option = await waitFor(
     () => Array.from(doc.querySelectorAll<HTMLElement>(OPTION_LIST)).find((item) => item.textContent?.trim() === name),
-    DEFAULT_TIMING.settleMs,
-    DEFAULT_TIMING.pollMs,
+    timing.settleMs,
+    timing.pollMs,
+    timing.cancel,
   )
   if (!option) throw new Error(`в списке категорий нет «${name}»`)
   option.click()
 }
 
 async function setCategory(doc: Document, name: string, timing: Timing, steps: string[]): Promise<void> {
+  throwIfCancelled(timing.cancel)
   const control = selectCategory(doc)
   const value = control.valueFor(name)
   if (value === null) throw new Error(`категории «${name}» нет в списке портала`)
   const taken = () => categoryTaken(selectCategory(doc), name, value)
   setSelectValue(control.select, value)
-  if (!(await waitFor(taken, timing.settleMs, timing.pollMs))) {
+  if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
     steps.push('select не принял значение, выбираю через список')
-    await chooseByButton(doc, selectCategory(doc), name)
-    if (!(await waitFor(taken, timing.settleMs, timing.pollMs))) {
+    await chooseByButton(doc, selectCategory(doc), name, timing)
+    if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
       const now = selectCategory(doc)
       throw new Error(`категория не установилась: select=${now.select.value}, кнопка «${label(now)}»`)
     }
@@ -86,52 +85,213 @@ async function setCategory(doc: Document, name: string, timing: Timing, steps: s
   steps.push(`категория: ${name}`)
 }
 
-async function tick(box: () => HTMLInputElement | null, what: string, timing: Timing, steps: string[]): Promise<void> {
+async function setChecked(
+  box: () => HTMLInputElement | null,
+  wanted: boolean,
+  what: string,
+  timing: Timing,
+  steps: string[],
+): Promise<void> {
+  throwIfCancelled(timing.cancel)
   const current = box()
   if (!current) throw new Error(`нет флажка «${what}»`)
-  if (current.checked) {
-    steps.push(`${what}: уже отмечено`)
+  if (current.checked === wanted) {
+    steps.push(`${what}: ${wanted ? 'уже отмечено' : 'уже снято'}`)
     return
   }
   current.click()
-  if (!(await waitFor(() => box()?.checked, timing.settleMs, timing.pollMs))) {
-    throw new Error(`флажок «${what}» не отметился`)
+  if (!(await waitFor(() => box()?.checked === wanted, timing.settleMs, timing.pollMs, timing.cancel))) {
+    throw new Error(`флажок «${what}» не ${wanted ? 'отметился' : 'снялся'}`)
   }
-  steps.push(`${what}: отмечено`)
+  steps.push(`${what}: ${wanted ? 'отмечено' : 'снято'}`)
 }
 
-/** Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes. */
+interface PanelState {
+  readonly categoryValue: string
+  readonly categoryLabel: string
+  readonly ai: boolean | null
+  readonly fictional: boolean | null
+  readonly saveDisabled: boolean | null
+  readonly ids: string
+}
+
+function panelState(doc: Document): PanelState {
+  const found = locatePortal(doc)
+  return {
+    categoryValue: found.category?.select.value ?? '',
+    categoryLabel: found.category ? label(found.category) : '',
+    ai: found.generativeAi?.checked ?? null,
+    fictional: found.fictional?.checked ?? null,
+    saveDisabled: found.saveWork?.disabled ?? null,
+    ids: [...(footerFileIds(doc) ?? [])].sort().join(','),
+  }
+}
+
+/**
+ * Waits until the footer lists exactly the wanted files and the panel's values stop changing: right after a
+ * selection the portal may still re-fill the panel from the server, which would overwrite what we set.
+ */
+async function waitSettled(doc: Document, wantedIds: readonly string[] | null, timing: Timing): Promise<void> {
+  const wanted = wantedIds === null ? null : [...wantedIds].sort().join(',')
+  const deadline = Date.now() + timing.panelMs
+  let last = ''
+  let since = Date.now()
+  let confirmed = false
+  let graced = false
+  for (;;) {
+    throwIfCancelled(timing.cancel)
+    const state = panelState(doc)
+    const now = JSON.stringify(state)
+    if (now !== last) {
+      last = now
+      since = Date.now()
+    }
+    const idsMatch = wanted === null || state.ids === wanted
+    const stable = idsMatch && Date.now() - since >= timing.stableMs
+    if (stable && confirmed) return
+    if (stable) {
+      // time may have passed in a stall with the page's updates still queued: look again after they ran
+      confirmed = true
+      await sleep(0)
+      continue
+    }
+    confirmed = false
+    if (Date.now() >= deadline && !graced) {
+      // the deadline may have been used up by a stall: one more look after the queued updates ran
+      graced = true
+      await sleep(0)
+      continue
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        idsMatch
+          ? 'панель портала не успокоилась: значения продолжают меняться'
+          : `панель портала показывает другие файлы: «${state.ids}», ожидались «${wanted}»`,
+      )
+    }
+    await sleep(timing.pollMs)
+  }
+}
+
+function describeState(category: string, ai: boolean, fictional: boolean): string {
+  return `категория «${category}», AI ${ai ? 'да' : 'нет'}, fictional ${fictional ? 'да' : 'нет'}`
+}
+
+/** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
+function mismatch(doc: Document, options: FillOptions, categoryValue: string): string | null {
+  const state = panelState(doc)
+  const fictional = options.generativeAi && options.fictional
+  const same =
+    state.categoryValue === categoryValue &&
+    state.categoryLabel === options.category &&
+    (state.ai ?? false) === options.generativeAi &&
+    (state.fictional ?? false) === fictional
+  if (same) return null
+  return `ожидалось: ${describeState(options.category, options.generativeAi, fictional)}; в портале: ${describeState(
+    state.categoryLabel,
+    state.ai ?? false,
+    state.fictional ?? false,
+  )}`
+}
+
+async function apply(doc: Document, options: FillOptions, timing: Timing, steps: string[]): Promise<void> {
+  await setCategory(doc, options.category, timing, steps)
+  await setChecked(() => locatePortal(doc).generativeAi, options.generativeAi, 'Created using generative AI', timing, steps)
+  if (options.generativeAi && options.fictional) {
+    const appeared = await waitFor(() => locatePortal(doc).fictional, timing.fictionalMs, timing.pollMs, timing.cancel)
+    if (!appeared) throw new Error('флажок «People and Property are fictional» не появился')
+    await setChecked(() => locatePortal(doc).fictional, true, 'People and Property are fictional', timing, steps)
+  } else if (locatePortal(doc).fictional?.checked) {
+    await setChecked(() => locatePortal(doc).fictional, false, 'People and Property are fictional', timing, steps)
+  }
+}
+
+/** Reads the panel back after it settles and compares it with the request; the caller decides what to do. */
+async function readBack(doc: Document, options: FillOptions, ids: readonly string[], timing: Timing): Promise<string | null> {
+  await waitSettled(doc, ids, timing)
+  const value = selectCategory(doc).valueFor(options.category)
+  return value === null ? `категории «${options.category}» нет в списке портала` : mismatch(doc, options, value)
+}
+
+/**
+ * After Save work the portal may change the selection itself (for instance keep only the first file), so the
+ * footer need not list all wanted files. Values are compared only while it shows a non-empty subset of them.
+ */
+async function recheckAfterSave(
+  doc: Document,
+  options: FillOptions,
+  ids: readonly string[],
+  timing: Timing,
+  steps: string[],
+): Promise<void> {
+  await waitSettled(doc, null, timing)
+  const shown = footerFileIds(doc) ?? []
+  if (shown.length === 0 || !shown.every((id) => ids.includes(id))) {
+    steps.push('после Save work выбор изменился, значения не перепроверены')
+    return
+  }
+  const value = selectCategory(doc).valueFor(options.category)
+  const wrong = value === null ? `категории «${options.category}» нет в списке портала` : mismatch(doc, options, value)
+  if (wrong !== null) throw new Error(`после Save work портал показывает другое. ${wrong}`)
+  if (shown.length < ids.length) steps.push('после Save work в панели осталась часть файлов, значения проверены')
+}
+
+/**
+ * Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+ * `cache` keeps the names learned while selecting files, so a later group does not probe again.
+ */
 export async function fillSelected(
   doc: Document,
   options: FillOptions,
   steps: string[],
   timing: Timing = DEFAULT_TIMING,
+  cache: NameCache = new Map(),
+  modifiers: ModifierMemory = {},
 ): Promise<void> {
+  throwIfCancelled(timing.cancel)
   const page = preflightPage(doc)
   if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(', ')}`)
-  if (options.files) await selectFiles(doc, options.files, steps, { settleMs: timing.settleMs, pollMs: timing.pollMs })
-  if (!locatePortal(doc).tiles.some((tile) => tile.selected)) throw new Error('в портале не выбран ни один файл')
+  const selectTiming = { settleMs: timing.settleMs, pollMs: timing.pollMs, cancel: timing.cancel }
+  const ids = options.files
+    ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers)
+    : locatePortal(doc)
+        .tiles.filter((tile) => tile.selected)
+        .map((tile) => tile.fileId)
+  if (ids.length === 0) throw new Error('в портале не выбран ни один файл')
+  await waitSettled(doc, ids, timing)
   const panel = preflightPanel(doc)
   if (!panel.ok) throw new Error(`нет элементов панели: ${panel.missing.join(', ')}`)
 
-  await setCategory(doc, options.category, timing, steps)
+  await apply(doc, options, timing, steps)
+  let wrong = await readBack(doc, options, ids, timing)
+  if (wrong !== null) {
+    steps.push(`проверка не прошла (${wrong}), заполняю ещё раз`)
+    await waitSettled(doc, ids, timing)
+    await apply(doc, options, timing, steps)
+    wrong = await readBack(doc, options, ids, timing)
+    if (wrong !== null) throw new Error(`портал не принял значения. ${wrong}`)
+  }
+  steps.push('значения проверены после заполнения')
 
-  if (options.generativeAi) {
-    await tick(() => locatePortal(doc).generativeAi, 'Created using generative AI', timing, steps)
-  }
-  if (options.fictional) {
-    if (!locatePortal(doc).generativeAi?.checked) throw new Error('«fictional» требует отмеченного generative AI')
-    const appeared = await waitFor(() => locatePortal(doc).fictional, timing.fictionalMs, timing.pollMs)
-    if (!appeared) throw new Error('флажок «People and Property are fictional» не появился')
-    await tick(() => locatePortal(doc).fictional, 'People and Property are fictional', timing, steps)
-  }
   if (options.save) {
+    throwIfCancelled(timing.cancel)
     const save = locatePortal(doc).saveWork
     if (!save || save.disabled) {
       steps.push('Save work недоступна, не нажата')
-    } else {
-      save.click()
-      steps.push('Save work нажата')
+      return
     }
+    // a cancelled job must never save
+    throwIfCancelled(timing.cancel)
+    save.click()
+    // a vanished button counts as finished: the portal may clear the selection or hide the panel after saving
+    const finished = (): true | null => {
+      const button = locatePortal(doc).saveWork
+      return !button || button.disabled ? true : null
+    }
+    if (!(await waitFor(finished, timing.panelMs, timing.pollMs, timing.cancel))) {
+      throw new Error('Save work не завершилась: кнопка осталась активной')
+    }
+    steps.push('Save work нажата, сохранено')
+    await recheckAfterSave(doc, options, ids, timing, steps)
   }
 }
