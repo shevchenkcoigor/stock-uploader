@@ -21,11 +21,18 @@ export interface CategoryControl {
 export type ContentType = 'photo' | 'illustration'
 
 export interface ContentTypeControl {
-  readonly select: HTMLSelectElement
-  /** Portal option value for our type, found by the option's visible text; null when the portal has none. */
+  /**
+   * The real portal shows File type as a custom dropdown: a button with the current value that opens a list.
+   * Then `button` is set and `select` is null. Otherwise (the old fixture) it is a plain native select.
+   */
+  readonly button: HTMLButtonElement | null
+  readonly select: HTMLSelectElement | null
+  /** Portal option value for our type, found by the option's text; null for a dropdown or a missing option. */
   valueFor: (type: ContentType) => string | null
-  /** Visible text of the chosen option, for messages. */
+  /** Visible text of the current choice (button text or chosen option), for messages. */
   currentLabel: () => string
+  /** True when the control shows our type. */
+  matches: (type: ContentType) => boolean
 }
 
 /** The side panel footer: which portal files the panel describes and what they were uploaded as. */
@@ -123,16 +130,51 @@ function categoryOf(doc: Document): CategoryControl | null {
   }
 }
 
+const CONTENT_TYPE_TEXTS: readonly string[] = Object.values(CONTENT_TYPE_TEXT)
+
+/**
+ * The File type dropdown button: its data-t was not captured from the real portal, so it is the button in the
+ * side panel (outside the category wrapper) whose text is one of the two type names.
+ */
+function contentTypeButtonOf(doc: Document): HTMLButtonElement | null {
+  const panel = doc.querySelector(SELECTORS.sidePanel)
+  const buttons = Array.from(panel?.querySelectorAll<HTMLButtonElement>('button') ?? [])
+  return (
+    buttons.find(
+      (button) =>
+        CONTENT_TYPE_TEXTS.includes(button.textContent?.trim() ?? '') &&
+        button.closest('[data-t="content-tagger-category-wrapper"]') === null,
+    ) ?? null
+  )
+}
+
 function contentTypeOf(doc: Document): ContentTypeControl | null {
+  const button = contentTypeButtonOf(doc)
+  if (button) {
+    const currentLabel = () => button.textContent?.trim() ?? ''
+    return {
+      button,
+      select: null,
+      valueFor: () => null,
+      currentLabel,
+      matches: (type) => currentLabel() === CONTENT_TYPE_TEXT[type],
+    }
+  }
   const select = doc.querySelector<HTMLSelectElement>(SELECTORS.contentTypeSelect)
   if (!select) return null
+  const valueFor = (type: ContentType): string | null => {
+    const option = Array.from(select.options).find((item) => item.text.trim() === CONTENT_TYPE_TEXT[type])
+    return option ? option.value : null
+  }
   return {
+    button: null,
     select,
-    valueFor: (type) => {
-      const option = Array.from(select.options).find((item) => item.text.trim() === CONTENT_TYPE_TEXT[type])
-      return option ? option.value : null
-    },
+    valueFor,
     currentLabel: () => select.selectedOptions[0]?.text.trim() ?? '',
+    matches: (type) => {
+      const value = valueFor(type)
+      return value !== null && select.value === value
+    },
   }
 }
 

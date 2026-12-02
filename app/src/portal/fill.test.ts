@@ -89,6 +89,74 @@ describe('fillSelected', () => {
     expect(steps.some((step) => /проверка не прошла.*Photos/.test(step))).toBe(true)
   })
 
+  describe('custom File type dropdown', () => {
+    let list: HTMLElement
+    const typeButton = () => el<HTMLButtonElement>('button[data-t="content-type-select"]')
+
+    /** Like the real portal: a button with the value that opens a listbox; clicking an option changes the button. */
+    function useDropdown(options: readonly string[] = ['Illustrations', 'Photos'], keep = true): void {
+      el('select[name="contentType"]').replaceWith(
+        Object.assign(document.createElement('button'), { type: 'button', textContent: 'Photos' }),
+      )
+      const button = el<HTMLButtonElement>('[data-t="content-side-panel"] > button')
+      button.setAttribute('data-t', 'content-type-select')
+      list = document.createElement('div')
+      list.setAttribute('role', 'listbox')
+      for (const name of options) {
+        const option = document.createElement('div')
+        option.setAttribute('role', 'option')
+        option.textContent = name
+        option.addEventListener('click', () => {
+          if (keep) button.textContent = name
+          list.remove()
+        })
+        list.append(option)
+      }
+      button.addEventListener('click', () => document.body.append(list))
+    }
+
+    it('opens the list, clicks the option and sets the type before the category', async () => {
+      useDropdown()
+      const order: string[] = []
+      typeButton().addEventListener('click', () => order.push('type'))
+      select().addEventListener('change', () => order.push('category'))
+      const steps = await fill({ ...OPTIONS, contentType: 'illustration' })
+      expect(typeButton().textContent).toBe('Illustrations')
+      expect(order).toEqual(['type', 'category'])
+      expect(steps[0]).toBe('тип файла: Illustrations')
+    })
+
+    it('does not open the list when the type is already right', async () => {
+      useDropdown()
+      let opened = 0
+      typeButton().addEventListener('click', () => opened++)
+      await fill()
+      expect(opened).toBe(0)
+    })
+
+    it('fails when the list has no such option', async () => {
+      useDropdown(['Photos'])
+      await expect(fill({ ...OPTIONS, contentType: 'illustration' })).rejects.toThrow(/в списке типов файла нет «Illustrations»/)
+    })
+
+    it('fails with expected vs actual when the button does not change', async () => {
+      useDropdown(['Illustrations', 'Photos'], false)
+      await expect(fill({ ...OPTIONS, contentType: 'illustration' })).rejects.toThrow(/тип файла не установился: в портале «Photos»/)
+    })
+
+    it('reads the type back after the fill and after Save work', async () => {
+      useDropdown()
+      save().disabled = false
+      save().addEventListener('click', () => {
+        typeButton().textContent = 'Photos' // the portal resets it while saving
+        save().disabled = true
+      })
+      await expect(fill({ ...OPTIONS, contentType: 'illustration', save: true })).rejects.toThrow(
+        /после Save work.*ожидалось: тип файла «Illustrations».*в портале: тип файла «Photos»/,
+      )
+    })
+  })
+
   it('reports expected vs actual, not a crash, when the type select vanishes after Save work', async () => {
     save().disabled = false
     save().addEventListener('click', () => {

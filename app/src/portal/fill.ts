@@ -71,25 +71,31 @@ function categoryTaken(control: CategoryControl, name: string, value: string): b
   return control.select.value === value && label(control) === name
 }
 
-async function chooseByButton(doc: Document, control: CategoryControl, name: string, timing: Timing): Promise<void> {
-  control.button.click()
+async function chooseByButton(doc: Document, button: HTMLButtonElement, name: string, what: string, timing: Timing): Promise<void> {
+  button.click()
   const option = await waitFor(
     () => Array.from(doc.querySelectorAll<HTMLElement>(OPTION_LIST)).find((item) => item.textContent?.trim() === name),
     timing.settleMs,
     timing.pollMs,
     timing.cancel,
   )
-  if (!option) throw new Error(`в списке категорий нет «${name}»`)
+  if (!option) throw new Error(`в списке ${what} нет «${name}»`)
   option.click()
 }
 
 async function setContentType(doc: Document, type: ContentType, timing: Timing, steps: string[]): Promise<void> {
   throwIfCancelled(timing.cancel)
   const control = selectContentType(doc)
-  const value = control.valueFor(type)
-  if (value === null) throw new Error(`типа файла «${type}» нет в списке портала`)
-  if (control.select.value !== value) setSelectValue(control.select, value)
-  const taken = () => locatePortal(doc).contentType?.select.value === value
+  const wanted = CONTENT_TYPE_NAME[type]
+  if (control.button) {
+    // custom dropdown like the category one: open the list and click the option by its text
+    if (!control.matches(type)) await chooseByButton(doc, control.button, wanted, 'типов файла', timing)
+  } else if (control.select) {
+    const value = control.valueFor(type)
+    if (value === null) throw new Error(`типа файла «${wanted}» нет в списке портала`)
+    if (control.select.value !== value) setSelectValue(control.select, value)
+  }
+  const taken = () => locatePortal(doc).contentType?.matches(type) === true
   if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
     throw new Error(`тип файла не установился: в портале «${locatePortal(doc).contentType?.currentLabel() ?? 'нет выбора'}»`)
   }
@@ -109,7 +115,7 @@ async function setCategory(doc: Document, name: string, timing: Timing, steps: s
   setSelectValue(control.select, value)
   if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
     steps.push('select не принял значение, выбираю через список')
-    await chooseByButton(doc, selectCategory(doc), name, timing)
+    await chooseByButton(doc, selectCategory(doc).button, name, 'категорий', timing)
     if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
       const now = selectCategory(doc)
       throw new Error(`категория не установилась: select=${now.select.value}, кнопка «${label(now)}»`)
@@ -140,7 +146,6 @@ async function setChecked(
 }
 
 interface PanelState {
-  readonly contentTypeValue: string
   readonly contentTypeLabel: string
   readonly categoryValue: string
   readonly categoryLabel: string
@@ -153,7 +158,6 @@ interface PanelState {
 function panelState(doc: Document): PanelState {
   const found = locatePortal(doc)
   return {
-    contentTypeValue: found.contentType?.select.value ?? '',
     contentTypeLabel: found.contentType?.currentLabel() ?? '',
     categoryValue: found.category?.select.value ?? '',
     categoryLabel: found.category ? label(found.category) : '',
@@ -220,11 +224,9 @@ function describeState(type: string, category: string, ai: boolean, fictional: b
 function mismatch(doc: Document, options: FillOptions, categoryValue: string): string | null {
   const state = panelState(doc)
   const fictional = options.generativeAi && options.fictional
-  const typeValue = locatePortal(doc).contentType?.valueFor(options.contentType) ?? null
   const typeText = CONTENT_TYPE_NAME[options.contentType]
   const same =
-    typeValue !== null &&
-    state.contentTypeValue === typeValue &&
+    locatePortal(doc).contentType?.matches(options.contentType) === true &&
     state.categoryValue === categoryValue &&
     state.categoryLabel === options.category &&
     (state.ai ?? false) === options.generativeAi &&
