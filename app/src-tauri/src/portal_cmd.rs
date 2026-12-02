@@ -20,13 +20,38 @@ const PORTAL_TITLE: &str = "Adobe Stock Contributor Portal";
 const PORTAL_WIDTH: f64 = 1280.0;
 const PORTAL_HEIGHT: f64 = 900.0;
 
+/// A test build may point the portal window at a local fake page.
+#[cfg(any(feature = "e2e", test))]
+const PORTAL_URL_ENV: &str = "STOCK_E2E_PORTAL_URL";
+
+/// The override URL from the env value: only `http` and `https` with a host are accepted (a local fake page).
+#[cfg(any(feature = "e2e", test))]
+fn parse_override(raw: &str) -> AppResult<tauri::Url> {
+    let url =
+        raw.trim().parse::<tauri::Url>().map_err(|error| AppError::Check(format!("{PORTAL_URL_ENV}: {error}")))?;
+    if matches!(url.scheme(), "http" | "https") && url.has_host() {
+        Ok(url)
+    } else {
+        Err(AppError::Check(format!("{PORTAL_URL_ENV}: нужен адрес http(s) с хостом")))
+    }
+}
+
+/// The address the portal window opens: the real portal, or in a test build (the `e2e` feature) the one named by `STOCK_E2E_PORTAL_URL`.
+fn portal_url() -> AppResult<tauri::Url> {
+    #[cfg(feature = "e2e")]
+    if let Some(raw) = std::env::var_os(PORTAL_URL_ENV) {
+        return parse_override(&raw.to_string_lossy());
+    }
+    PORTAL_URL.parse::<tauri::Url>().map_err(|error| AppError::Check(error.to_string()))
+}
+
 /// Opens the portal in its own window (or focuses it when already open); the login is kept in the webview's data.
 #[tauri::command]
 pub async fn portal_open(app: AppHandle) -> AppResult<()> {
     if let Some(window) = app.get_webview_window(PORTAL_LABEL) {
         return window.set_focus().map_err(|error| AppError::Check(error.to_string()));
     }
-    let url = PORTAL_URL.parse::<tauri::Url>().map_err(|error| AppError::Check(error.to_string()))?;
+    let url = portal_url()?;
     WebviewWindowBuilder::new(&app, PORTAL_LABEL, WebviewUrl::External(url))
         .title(PORTAL_TITLE)
         .inner_size(PORTAL_WIDTH, PORTAL_HEIGHT)
@@ -579,5 +604,29 @@ fn notify_finished(app: &AppHandle, results: &[PortalGroupResult], wait_minutes:
     };
     if granted {
         let _ = notification.builder().title(title).body(body).show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn override_accepts_local_http_pages() {
+        for raw in ["http://127.0.0.1:8080/uploads.html", "http://localhost:3000/", " https://localhost/p "] {
+            assert!(parse_override(raw).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn override_rejects_other_schemes_and_junk() {
+        for raw in ["", "not a url", "file:///tmp/page.html", "javascript:alert(1)", "http://"] {
+            assert!(parse_override(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn real_portal_url_parses() {
+        assert!(PORTAL_URL.parse::<tauri::Url>().is_ok());
     }
 }

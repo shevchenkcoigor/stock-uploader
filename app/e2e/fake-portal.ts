@@ -1,0 +1,308 @@
+// Stands in for Adobe's uploads page: the structure of `src/portal/__fixtures__/uploads-page.html` (every selector
+// of `src/portal/locate.ts`), but alive. Tiles select by click (a plain click replaces the selection, a modifier
+// click adds), the side panel shows the chosen file's values, and Save work stores them on the server, so the
+// page survives `location.reload()`. A file the portal "does not list yet" is simply not rendered as a tile.
+//
+// The server runs in the test launcher; the app opens it through STOCK_E2E_PORTAL_URL. Specs steer it over
+// plain HTTP (`/__control/...`), as they run in other processes.
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { encode } from 'jpeg-js'
+
+const FIRST_ID = 1000000001
+export const portalFiles = [
+  { id: FIRST_ID, name: 'first.jpg' },
+  { id: FIRST_ID + 1, name: 'second.jpg' },
+]
+
+const CATEGORIES = [
+  'Animals',
+  'Buildings and Architecture',
+  'Business',
+  'Drinks',
+  'The Environment',
+  'States of Mind',
+  'Food',
+  'Graphic Resources',
+  'Hobbies and Leisure',
+  'Industry',
+  'Landscapes',
+  'Lifestyle',
+  'People',
+  'Plants and Flowers',
+  'Culture and Religion',
+  'Science',
+  'Social Issues',
+  'Sports',
+  'Technology',
+  'Transport',
+  'Travel',
+]
+const CATEGORY_BASE = 10001
+const TYPES = ['Photos', 'Illustrations']
+
+export interface Saved {
+  names: string[]
+  type: string
+  category: string
+  generativeAi: boolean
+  fictional: boolean
+}
+
+interface Values {
+  type: string
+  category: string
+  generativeAi: boolean
+  fictional: boolean
+}
+
+interface Stored {
+  id: number
+  name: string
+  values: Values
+}
+
+const pixel = Buffer.from(encode({ data: Buffer.from([200, 100, 50, 255]), width: 1, height: 1 }, 90).data)
+
+const PAGE_SCRIPT = `
+const files = FILES
+const generation = GENERATION
+const selected = []
+const grid = document.querySelector('[data-t="assets-content-grid"]')
+const footer = document.querySelector('[data-t="asset-sidebar-footer-file-ids"]')
+const typeSelect = document.querySelector('select[name="contentType"]')
+const categorySelect = document.querySelector('select[name="category"]')
+const categoryButton = document.querySelector('[data-t="content-tagger-category-select"]')
+const ai = document.getElementById('content-tagger-generative-ai-checkbox')
+const fictional = document.getElementById('content-tagger-generative-ai-property-release-checkbox')
+const save = document.querySelector('[data-t="save-work"]')
+const nameOf = (id) => files.find((file) => file.id === id).name
+
+function showCategory() {
+  categoryButton.textContent = categorySelect.selectedOptions[0].text || 'Select a category'
+}
+
+function loadPanel() {
+  const first = files.find((file) => file.id === selected[0])
+  const values = first ? first.values : { type: 'Photos', category: '', generativeAi: false, fictional: false }
+  typeSelect.value = [...typeSelect.options].find((option) => option.text === values.type).value
+  categorySelect.value = [...categorySelect.options].find((option) => option.text === values.category).value
+  ai.checked = values.generativeAi
+  fictional.checked = values.fictional
+  fictional.closest('[data-t="content-tagger-generative-ai-property-release"]').hidden = !ai.checked
+  showCategory()
+  save.disabled = true
+}
+
+function render() {
+  for (const tile of grid.children) tile.setAttribute('aria-selected', String(selected.includes(Number(tile.dataset.id))))
+  const ids = selected.join(', ')
+  const names = selected.map(nameOf).join(', ')
+  footer.firstChild.textContent = selected.length ? 'File ID(s): ' + ids : 'File ID(s): '
+  footer.lastChild.textContent = selected.length ? 'Original name(s): ' + names : ''
+}
+
+for (const file of files) {
+  const tile = document.createElement('div')
+  tile.setAttribute('role', 'option')
+  tile.setAttribute('aria-selected', 'false')
+  tile.dataset.id = String(file.id)
+  tile.innerHTML = '<div><img alt="thumbnail" src="/img/220_F_' + file.id + '_aaaaBBBBcccc.jpg"></div>'
+  tile.addEventListener('click', (event) => {
+    const add = event.metaKey || event.ctrlKey || event.shiftKey
+    const at = selected.indexOf(file.id)
+    if (add) {
+      if (at >= 0) selected.splice(at, 1)
+      else selected.push(file.id)
+    } else {
+      selected.splice(0, selected.length, file.id)
+    }
+    loadPanel()
+    render()
+  })
+  grid.append(tile)
+}
+
+for (const option of TYPES_AND_CATEGORIES.types) typeSelect.add(new Option(option.text, option.value))
+categorySelect.add(new Option('', ''))
+for (const option of TYPES_AND_CATEGORIES.categories) categorySelect.add(new Option(option.text, option.value))
+
+const changed = () => {
+  save.disabled = selected.length === 0
+  showCategory()
+}
+for (const control of [typeSelect, categorySelect, ai, fictional]) control.addEventListener('change', changed)
+ai.addEventListener('change', () => {
+  fictional.closest('[data-t="content-tagger-generative-ai-property-release"]').hidden = !ai.checked
+})
+
+save.addEventListener('click', async () => {
+  const values = {
+    type: typeSelect.selectedOptions[0].text,
+    category: categorySelect.selectedOptions[0].text,
+    generativeAi: ai.checked,
+    fictional: ai.checked && fictional.checked,
+  }
+  await fetch('/__control/save', { method: 'POST', body: JSON.stringify({ ids: selected, values }) })
+  for (const id of selected) files.find((file) => file.id === id).values = values
+  save.disabled = true
+})
+
+loadPanel()
+render()
+fetch('/__control/ready', { method: 'POST' })
+// a reset from the spec reloads the page, which stands in for opening it fresh
+setInterval(async () => {
+  const now = await (await fetch('/__control/generation', { method: 'POST' })).json()
+  if (now !== generation) location.reload()
+}, 300)
+`
+
+function page(shown: Stored[], generation: number): string {
+  const types = TYPES.map((text, index) => ({ text, value: String(index + 1) }))
+  const categories = CATEGORIES.map((text, index) => ({ text, value: String(CATEGORY_BASE + index) }))
+  const script = PAGE_SCRIPT.replace('FILES', JSON.stringify(shown)).replace('GENERATION', String(generation)).replaceAll(
+    'TYPES_AND_CATEGORIES',
+    JSON.stringify({ types, categories }),
+  )
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Fake contributor portal</title></head>
+<body>
+<div id="root">
+  <label><input type="checkbox"><span></span><span>Select All</span></label>
+  <div data-t="assets-content-grid" aria-multiselectable="true" role="listbox"></div>
+  <div data-t="core-pagination"></div>
+  <div data-t="content-side-panel">
+    <select name="contentType"></select>
+    <div data-t="content-tagger-category-wrapper">
+      <select name="category" tabindex="-1"></select>
+      <button type="button" data-t="content-tagger-category-select">Select a category</button>
+    </div>
+    <input type="checkbox" id="content-tagger-generative-ai-checkbox">
+    <label for="content-tagger-generative-ai-checkbox">Created using generative AI tools</label>
+    <div data-t="content-tagger-generative-ai-property-release" hidden>
+      <input type="checkbox" id="content-tagger-generative-ai-property-release-checkbox">
+      <label for="content-tagger-generative-ai-property-release-checkbox">People and Property are fictional</label>
+    </div>
+    <div data-t="asset-sidebar-footer-file-ids">File ID(s): <span> - </span>Original name(s): </div>
+    <button type="button" data-t="save-work" disabled>Save work</button>
+  </div>
+  <button type="button" data-t="submit-moderation-button">Submit files</button>
+  <button type="button" data-t="delete-selected">Delete</button>
+</div>
+<script>${script}</script>
+</body></html>`
+}
+
+export interface FakePortal {
+  port: number
+  close(): Promise<void>
+}
+
+/** Listens on a free port of 127.0.0.1; the launcher hands the address to the app before it starts. */
+export async function startFakePortal(): Promise<FakePortal> {
+  const stored: Stored[] = portalFiles.map((file) => ({
+    ...file,
+    values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
+  }))
+  let visible: string[] = []
+  let later: string[] = []
+  let loads = 0
+  let generation = 0
+  let ready = 0
+  let saved: Saved[] = []
+
+  const server: Server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://localhost')
+    const body: Buffer[] = []
+    request.on('data', (chunk: Buffer) => body.push(chunk))
+    request.on('end', () => {
+      const text = Buffer.concat(body).toString('utf8')
+      const json = (value: unknown) => {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify(value))
+      }
+      const fail = (status: number) => {
+        response.statusCode = status
+        response.end()
+      }
+      if (url.pathname === '/uploads' && request.method === 'GET') {
+        loads += 1
+        const names = loads === 1 ? visible : [...visible, ...later]
+        response.setHeader('Content-Type', 'text/html; charset=utf-8')
+        response.end(
+          page(
+            stored.filter((file) => names.includes(file.name)),
+            generation,
+          ),
+        )
+        return
+      }
+      if (url.pathname.startsWith('/img/')) {
+        response.setHeader('Content-Type', 'image/jpeg')
+        response.end(pixel)
+        return
+      }
+      // the control calls are POST only, and a body that is not what they expect is the caller's mistake
+      if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return fail(404)
+      try {
+        switch (url.pathname) {
+          case '/__control/reset': {
+            const wanted = JSON.parse(text) as { visible: string[]; later: string[] }
+            ;({ visible, later } = wanted)
+            loads = 0
+            ready = 0
+            generation += 1
+            saved = []
+            for (const file of stored) file.values = { type: 'Photos', category: '', generativeAi: false, fictional: false }
+            return json({})
+          }
+          case '/__control/save': {
+            const { ids, values } = JSON.parse(text) as { ids: number[]; values: Values }
+            const files = stored.filter((file) => ids.includes(file.id))
+            files.forEach((file) => (file.values = values))
+            saved.push({ names: files.map((file) => file.name).sort(), ...values })
+            return json({})
+          }
+          case '/__control/ready':
+            ready += 1
+            return json({})
+          case '/__control/generation':
+            return json(generation)
+          case '/__control/saved':
+            return json({ saved, loads, ready })
+          default:
+            return fail(404)
+        }
+      } catch {
+        return fail(400)
+      }
+    })
+  })
+  await new Promise<void>((done, fail) => {
+    server.once('error', fail)
+    server.listen(0, '127.0.0.1', done)
+  })
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () =>
+      new Promise<void>((done) => {
+        server.close(() => done())
+        server.closeAllConnections()
+      }),
+  }
+}
+
+/** Steering from a spec (another process than the server). */
+export function portalControl(port: number) {
+  const call = async (path: string, body?: unknown) =>
+    (await fetch(`http://127.0.0.1:${port}/__control/${path}`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    })) as Response
+  return {
+    /** Tiles of `visible` are on the page now; those of `later` appear when the page is loaded again. */
+    reset: async (visible: string[], later: string[] = []) => void (await call('reset', { visible, later })),
+    state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number },
+  }
+}

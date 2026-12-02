@@ -2,7 +2,7 @@
 // developer's settings nor their database. The launcher creates it and the workers inherit the path. Nothing
 // here removes files: the folder stays in the system temp directory, which the OS cleans.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { encode } from 'jpeg-js'
@@ -10,7 +10,15 @@ import { encode } from 'jpeg-js'
 export const home = (process.env.STOCK_E2E_HOME ??= mkdtempSync(join(tmpdir(), 'stock-e2e-')))
 export const pictures = join(home, 'pictures')
 export const database = join(home, 'db', 'state.db')
+const executable = process.platform === 'win32' ? 'stock-uploader.exe' : 'stock-uploader'
+// STOCK_E2E_BINARY: a copy of the test build, for when another build in the same checkout replaces the original
+export const appBinary =
+  process.env.STOCK_E2E_BINARY ?? join(import.meta.dirname, '../src-tauri/target/debug', executable)
 export const pictureNames = ['first.jpg', 'second.jpg']
+// Folders for the Scan page: `tree` holds top.jpg, small.jpg (too small for Adobe) and sub/deep.jpg; `empty` nothing.
+export const tree = join(home, 'tree')
+export const emptyFolder = join(home, 'empty')
+export const missingFolder = join(home, 'missing')
 
 const windows = process.platform === 'win32'
 const dataDirs: Partial<Record<NodeJS.Platform, string>> = {
@@ -37,6 +45,10 @@ export const flagged = {
   category: '2',
   reason: 'resembles a real person',
 }
+
+// The fake portal page the «Открыть портал» button opens in the test build. The launcher serves it on a free port
+// and sets STOCK_E2E_PORTAL_PORT and STOCK_E2E_PORTAL_URL before the app starts; the workers inherit the port.
+export const portalPort = () => Number(process.env.STOCK_E2E_PORTAL_PORT)
 
 // Given to the test build in place of the keychain, and expected by the local SFTP server.
 export const sftpLogin = { user: 'e2e-user', password: 'e2e-password' }
@@ -97,4 +109,15 @@ function compileFakeClaude(): void {
   writeFileSync(source, `fn main() { print!("{}", include_str!(r"${claudeAnswer}")); }\n`)
   // run from the repository, so that rust-toolchain.toml picks the compiler
   execFileSync('rustc', [source, '-o', fakeClaude], { cwd: import.meta.dirname, stdio: 'inherit' })
+}
+
+/** Copies of the pictures in a folder with a subfolder, one file Adobe would refuse, and an empty folder. */
+export function writeScanFolders(): void {
+  mkdirSync(join(tree, 'sub'), { recursive: true })
+  mkdirSync(emptyFolder, { recursive: true })
+  copyFileSync(join(pictures, pictureNames[0]), join(tree, 'top.jpg'))
+  copyFileSync(join(pictures, pictureNames[1]), join(tree, 'sub', 'deep.jpg'))
+  const side = 100
+  const data = Buffer.alloc(side * side * BYTES_PER_PIXEL, 200)
+  writeFileSync(join(tree, 'small.jpg'), encode({ data, width: side, height: side }, 90).data)
 }
