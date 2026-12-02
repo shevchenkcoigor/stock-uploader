@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '../components/form'
 import { Pager } from '../components/Pager'
+import { ProgressBar } from '../components/ProgressBar'
 import { StatusChip } from '../components/StatusChip'
 import { Thumb } from '../components/Thumb'
 import { useFileMenu } from '../components/useFileMenu'
@@ -65,6 +66,7 @@ export function ScanPage({ active, navigate }: PageProps) {
   const [folder, setFolder] = useState('')
   const [recursive, setRecursive] = useState(true)
   const [running, setRunning] = useState(false)
+  const [runId, setRunId] = useState(0)
   const [progress, setProgress] = useState<ScanProgress | null>(null)
   const [counts, setCounts] = useState<Counts>(NO_COUNTS)
   const [message, setMessage] = useState('')
@@ -115,6 +117,7 @@ export function ScanPage({ active, navigate }: PageProps) {
     setSummary('')
     setProgress(null)
     setRunning(true)
+    setRunId((id) => id + 1)
     try {
       const outcome = await scanApi.start(folder.trim(), recursive)
       if (!outcome) {
@@ -193,12 +196,12 @@ export function ScanPage({ active, navigate }: PageProps) {
           </>
         }
       >
-        <div className="h-2 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={percent ?? undefined}>
-          <div
-            className={`h-full rounded-full bg-accent transition-[width] ${running && percent === null ? 'w-1/3 animate-pulse' : ''}`}
-            style={percent !== null ? { width: `${percent}%` } : summary.startsWith('Готово') ? { width: '100%' } : undefined}
-          />
-        </div>
+        <ProgressBar
+          label="Сканирование"
+          fraction={percent !== null ? percent / PERCENT : summary.startsWith('Готово') ? 1 : running ? null : 0}
+          indeterminate={running}
+          runKey={runId}
+        />
         <p className="mt-2 h-4 truncate font-mono text-xs text-ink-muted">{progress && progress.total > 0 ? shortPath(progress.message, folder) : ''}</p>
         <div className="mt-3 grid grid-cols-4 gap-3">
           {TILES.map(({ key, title }) => (

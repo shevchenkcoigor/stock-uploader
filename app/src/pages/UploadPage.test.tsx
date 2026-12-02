@@ -107,12 +107,15 @@ describe('Upload page', () => {
     act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done' } }))
     act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', error: 'нет файлов' } }))
     expect(screen.getByRole('img', { name: 'Заполнено в портале' })).toBeTruthy()
-    expect(screen.getByText('ошибка').closest('[title]')?.getAttribute('title')).toBe('нет файлов')
+    // a short reason is visible, the full text is in the tooltip
+    expect(screen.getByText('нет файлов').closest('[title]')?.getAttribute('title')).toBe('нет файлов')
     finish([
       { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: ['категория: People'] },
       { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', steps: ['шаг'], error: 'нет файлов' },
     ])
-    expect(await screen.findByText('ОШИБКА (Animals, фото): нет файлов')).toBeTruthy()
+    expect(await screen.findByText('Ошибок: 1 группа')).toBeTruthy()
+    await userEvent.click(button('Показать'))
+    expect(screen.getByText(': Animals (фото)')).toBeTruthy()
     // no step log on this page
     expect(screen.queryByText('Показать шаги')).toBeNull()
     expect(screen.queryByText('шаг')).toBeNull()
@@ -200,7 +203,9 @@ describe('Upload page', () => {
     expect(screen.queryByLabelText('Save work после группы')).toBeNull()
     await user.click(button('Заполнить'))
 
-    expect(await screen.findByText('ОШИБКА (Animals, фото): на текущей странице портала нет файлов: c.jpg')).toBeTruthy()
+    expect(await screen.findByText('Ошибок: 1 группа')).toBeTruthy()
+    await user.click(button('Показать'))
+    expect(screen.getByText('не найден за 30 мин')).toBeTruthy()
     expect(screen.getAllByRole('img', { name: 'Заполнено в портале' })).toHaveLength(2)
     expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: true, fictional: false, save: true, waitMinutes: 30 })
   })
@@ -294,7 +299,7 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     // only uploaded files have a checkbox
-    expect(screen.getAllByRole('checkbox', { name: /^Выбрать / })).toHaveLength(2)
+    expect(screen.getAllByRole('checkbox', { name: /^Выбрать (?!все файлы)/ })).toHaveLength(2)
     expect((button('Отметить выбранные отправленными (0)') as HTMLButtonElement).disabled).toBe(true)
     await user.click(screen.getByRole('checkbox', { name: 'Выбрать b.jpg' }))
     await user.click(button('Отметить выбранные отправленными (1)'))
@@ -314,7 +319,7 @@ describe('Upload page', () => {
     expect(screen.queryAllByRole('combobox')).toEqual([])
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 2. Уже на SFTP, не загружаются повторно: 0')
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
-    expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement).disabled).toBe(true)
   })
 
   test('the row menu opens the file, and a failed open is shown', async () => {
@@ -351,7 +356,7 @@ describe('Upload page', () => {
     expect(backend.calls()).toEqual(['upload_prepare', 'upload_start'])
     expect(invoke).toHaveBeenCalledWith('upload_prepare')
     expect(invoke).toHaveBeenCalledWith('upload_start')
-    await waitFor(() => expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement).disabled).toBe(false))
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -390,23 +395,29 @@ describe('Upload page', () => {
     expect(await screen.findByText('FAILED b.jpg: Permission denied')).toBeTruthy()
   })
 
-  test('marking as submitted asks first and does nothing when the answer is no', async () => {
-    const backend = fakeBackend()
+  test('the header checkbox ticks every uploaded file, with the indeterminate state, and the button marks them', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    const files = ['a.jpg', 'b.jpg'].map((name) => ({ path: `/r/${name}`, filename: name, status: 'uploaded', size: 2048, error: null }))
+    files.push({ path: '/r/c.jpg', filename: 'c.jpg', status: 'pending', size: 2048, error: null })
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'upload_queue') return files
+      if (command === 'upload_mark_files_submitted') return { count: 2 }
+      return base?.(command, args)
+    })
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(button('Загрузить'))
-    await waitFor(() => expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(false))
-
-    ask.mockResolvedValueOnce(false)
-    await user.click(button('Отметить отправленным'))
-    expect(ask).toHaveBeenCalledTimes(1)
-    expect(backend.calls()).not.toContain('upload_mark_submitted')
-
-    ask.mockResolvedValueOnce(true)
-    await user.click(button('Отметить отправленным'))
-    expect(await screen.findByText('Отмечено отправленными: 2')).toBeTruthy()
-    expect(invoke).toHaveBeenCalledWith('upload_mark_submitted')
+    expect(screen.queryByRole('button', { name: 'Отметить отправленным' })).toBeNull()
+    const all = screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement
+    await user.click(screen.getByRole('checkbox', { name: 'Выбрать a.jpg' }))
+    expect(all.indeterminate).toBe(true)
+    await user.click(all)
+    expect(all.checked).toBe(true)
+    expect(all.indeterminate).toBe(false)
+    await user.click(button('Отметить выбранные отправленными (2)'))
+    expect(invoke).toHaveBeenCalledWith('upload_mark_files_submitted', { filenames: ['a.jpg', 'b.jpg'] })
+    expect(ask).not.toHaveBeenCalled()
   })
 })
 

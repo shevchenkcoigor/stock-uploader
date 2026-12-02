@@ -139,3 +139,9 @@ export function skippedText(skipped: readonly string[]): string {
 export function stillUploaded(selected: ReadonlySet<string>, uploaded: readonly string[]): string[] {
   return uploaded.filter((name) => selected.has(name))
 }
+
+/** State of the select-all checkbox: how many of the markable files are ticked. */
+export function selectionState(ticked: number, total: number): 'none' | 'some' | 'all' {
+  if (total === 0 || ticked === 0) return 'none'
+  return ticked >= total ? 'all' : 'some'
+}
