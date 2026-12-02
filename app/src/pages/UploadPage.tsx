@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
 import { Thumb } from '../components/Thumb'
 import {
@@ -23,7 +23,9 @@ import {
   prepareTrouble,
   progressText,
   rowsFromQueue,
+  skippedText,
   sortedRows,
+  stillUploaded,
   summaryText,
   totalsOf,
   uploadHint,
@@ -56,44 +58,80 @@ function Bar({ fraction, label }: { fraction: number; label: string }) {
   )
 }
 
+const SKIPPED_HINT = 'Нет в портале (отправлены на проверку или ещё не появились)'
+
 /** How long the portal fill waits for the uploaded files to appear in the portal. */
 export const PORTAL_WAIT_MINUTES = 30
 
-type FileFill = { status: PortalGroupEvent['status']; error?: string | null }
+type FileFill = { status: PortalGroupEvent['status']; error?: string | null; skipped: boolean }
 
 /** Applies a group's status to each of its files, returning a new map. */
-function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'files' | 'status' | 'error'>): Map<string, FileFill> {
+function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'files' | 'status' | 'error' | 'skipped'>): Map<string, FileFill> {
   const next = new Map(now)
-  for (const file of group.files) next.set(file, { status: group.status, error: group.error })
+  const skipped = new Set(group.skipped ?? [])
+  for (const file of group.files) next.set(file, { status: group.status, error: group.error, skipped: skipped.has(file) })
   return next
 }
 
 const errorLine = (group: PortalGroupResult): string =>
   `ОШИБКА${group.category ? ` (${group.category}, ${contentTypeName(group.contentType).toLowerCase()})` : ''}: ${group.error ?? ''}`
 
-/** Spinner while the file's group runs, a tick when filled, a cross with the error as its tooltip. */
+/** Icon plus a short label for the file's portal fill; nothing when the file was not part of a fill. */
 function FillMark({ state }: { state: FileFill | undefined }) {
   if (!state) return null
+  let icon: ReactNode
+  let text: string
+  let tone = 'text-ink-muted'
+  let hint: string
   if (state.status === 'running') {
-    return (
+    text = 'заполняется…'
+    hint = 'Заполняется в портале'
+    icon = (
       <span
         role="status"
         aria-label="Заполняется в портале"
-        title="Заполняется в портале"
         className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-accent"
       />
     )
-  }
-  if (state.status === 'done') {
-    return (
-      <span role="img" aria-label="Заполнено в портале" title="Заполнено в портале" className="shrink-0 text-success">
+  } else if (state.status === 'waiting') {
+    text = 'ждёт, нет в портале'
+    hint = 'Файлов пока нет в портале, группа будет заполнена позже'
+    icon = (
+      <span role="img" aria-label="Ждёт файлы в портале" className="shrink-0">
+        …
+      </span>
+    )
+  } else if (state.status === 'done' && state.skipped) {
+    text = 'нет в портале'
+    hint = SKIPPED_HINT
+    icon = (
+      <span role="img" aria-label="Нет в портале, пропущен" className="shrink-0">
+        –
+      </span>
+    )
+  } else if (state.status === 'done') {
+    text = 'заполнен'
+    hint = 'Заполнено в портале'
+    tone = 'text-success'
+    icon = (
+      <span role="img" aria-label="Заполнено в портале" className="shrink-0">
         ✓
+      </span>
+    )
+  } else {
+    text = 'ошибка'
+    hint = state.error ?? 'Ошибка'
+    tone = 'text-danger'
+    icon = (
+      <span role="img" aria-label="Ошибка заполнения" className="shrink-0">
+        ✗
       </span>
     )
   }
   return (
-    <span role="img" aria-label="Ошибка заполнения" title={state.error ?? 'Ошибка'} className="shrink-0 text-danger">
-      ✗
+    <span title={hint} className={`inline-flex min-w-0 items-center gap-1.5 ${tone}`}>
+      {icon}
+      <span className="truncate">{text}</span>
     </span>
   )
 }
@@ -109,12 +147,14 @@ export function UploadPage({ active }: PageProps) {
   const [doneCount, setDoneCount] = useState(0)
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
   const [page, setPage] = useState(0)
-  const [fill, setFill] = useState({ generativeAi: true, fictional: true, save: false })
+  const [fill, setFill] = useState({ generativeAi: true, fictional: true })
   const [waitStatus, setWaitStatus] = useState('')
   const [filling, setFilling] = useState(false)
   // portal fill state per file (flat SFTP name): spinner, tick or cross
   const [fileFill, setFileFill] = useState<Map<string, FileFill>>(new Map())
   const [fillErrors, setFillErrors] = useState<string[]>([])
+  // uploaded files ticked in the list, to be marked submitted one by one
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [fillEmpty, setFillEmpty] = useState(false)
   // what the last run was for: how many uploaded files and which, so the counter drops when the list changes
   const [fillRun, setFillRun] = useState<{ total: number; signature: string } | null>(null)
@@ -211,8 +251,14 @@ export function UploadPage({ active }: PageProps) {
   }
 
   const uploadedNames = useMemo(() => files.filter((file) => file.status === 'uploaded').map((file) => file.filename), [files])
+  const uploadedSet = useMemo(() => new Set(uploadedNames), [uploadedNames])
   const uploadedSignature = uploadedNames.join('\n')
-  const filledCount = useMemo(() => Array.from(fileFill.values()).filter((state) => state.status === 'done').length, [fileFill])
+  const filledCount = useMemo(
+    () => Array.from(fileFill.values()).filter((state) => state.status === 'done' && !state.skipped).length,
+    [fileFill],
+  )
+  const skippedNames = useMemo(() => Array.from(fileFill, ([name, state]) => (state.skipped ? name : '')).filter(Boolean), [fileFill])
+  const chosen = useMemo(() => stillUploaded(selected, uploadedNames), [selected, uploadedNames])
   const fillLabel =
     fillRun && (filling || fillRun.signature === uploadedSignature)
       ? `Заполнено ${filledCount} из ${fillRun.total}`
@@ -227,7 +273,7 @@ export function UploadPage({ active }: PageProps) {
     setFillEmpty(false)
     setWaitStatus('')
     try {
-      const groups = await uploadApi.fillPortalUploaded({ ...fill, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
+      const groups = await uploadApi.fillPortalUploaded({ ...fill, save: true, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
       // the final result settles every file, also when an event was missed
       setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
       setFillErrors(groups.filter((group) => group.status === 'error').map(errorLine))
@@ -263,6 +309,30 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
+  const markChosen = async () => {
+    const names = chosen
+    if (names.length === 0) return
+    setRunning(true)
+    try {
+      const report = await uploadApi.markFilesSubmitted(names)
+      setSelected(new Set())
+      say(`Отмечено отправленными: ${report.count}`, report.count === 0)
+    } catch (reason) {
+      say(`ОШИБКА: ${reason}`, true)
+    } finally {
+      setRunning(false)
+      window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
+    }
+  }
+
+  const toggleChosen = (name: string, on: boolean) =>
+    setSelected((now) => {
+      const next = new Set(now)
+      if (on) next.add(name)
+      else next.delete(name)
+      return next
+    })
+
   const rows = useMemo(() => rowsFromQueue(files, running && !askingKey, current), [files, running, askingKey, current])
   const totals = totalsOf(rows)
   const ordered = useMemo(() => sortedRows(rows, sort.field, sort.descending), [rows, sort])
@@ -280,38 +350,40 @@ export function UploadPage({ active }: PageProps) {
   return (
     <div className="flex h-full flex-col gap-4 p-6">
       <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="shrink-0 whitespace-nowrap">
             <h2 className="text-base font-semibold">Очередь загрузки</h2>
             <p className="text-sm text-ink-muted">{ordered.length > 0 ? summaryText(totals) : 'В очереди пусто'}</p>
           </div>
-          <button type="button" className={secondary} disabled={running || totals.failed === 0} onClick={() => void run()}>
-            Повторить ошибки
-          </button>
-          <button type="button" className={secondary} disabled={!running || askingKey} onClick={pause}>
-            Пауза
-          </button>
-          <button
-            type="button"
-            disabled={running || !waiting}
-            title={hint}
-            onClick={() => void run()}
-            className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
-          >
-            Загрузить
-          </button>
-          <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
-            Открыть портал
-          </button>
-          <button
-            type="button"
-            className={secondary}
-            disabled={running || totals.uploaded === 0}
-            title="Когда категории выбраны в портале и загруженные файлы отправлены на проверку"
-            onClick={() => void markSubmitted()}
-          >
-            Отметить отправленным
-          </button>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+            <button type="button" className={secondary} disabled={running || totals.failed === 0} onClick={() => void run()}>
+              Повторить ошибки
+            </button>
+            <button type="button" className={secondary} disabled={!running || askingKey} onClick={pause}>
+              Пауза
+            </button>
+            <button
+              type="button"
+              disabled={running || !waiting}
+              title={hint}
+              onClick={() => void run()}
+              className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              Загрузить
+            </button>
+            <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
+              Открыть портал
+            </button>
+            <button
+              type="button"
+              className={secondary}
+              disabled={running || totals.uploaded === 0}
+              title="Когда категории выбраны в портале и загруженные файлы отправлены на проверку"
+              onClick={() => void markSubmitted()}
+            >
+              Отметить отправленным
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -325,10 +397,6 @@ export function UploadPage({ active }: PageProps) {
               <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
               Вымышленные люди и объекты
             </label>
-            <label className="flex items-center gap-1" title="Нажать Save work после каждой группы. Сохранение ещё не проверено на настоящем портале.">
-              <input type="checkbox" checked={fill.save} onChange={(event) => setFill({ ...fill, save: event.target.checked })} />
-              Save work после группы
-            </label>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <button type="button" className={secondary} disabled={filling} title="Заполнит в открытом портале все загруженные файлы по их категориям, без отправки на проверку" onClick={() => void fillPortal()}>
@@ -340,7 +408,6 @@ export function UploadPage({ active }: PageProps) {
               </button>
             )}
           </div>
-          {fill.save && <p className="text-xs text-ink-muted">Save work ещё не проверена на настоящем портале.</p>}
         </div>
         {filling && waitStatus && (
           <p aria-live="polite" className="select-text break-words text-xs text-ink-muted">
@@ -348,6 +415,11 @@ export function UploadPage({ active }: PageProps) {
           </p>
         )}
         {!filling && fillEmpty && <p className="text-xs text-ink-muted">нет загруженных файлов</p>}
+        {!filling && skippedNames.length > 0 && (
+          <p aria-live="polite" className="select-text break-words text-xs text-ink-muted" title={`${SKIPPED_HINT}:\n${skippedNames.join('\n')}`}>
+            {skippedText(skippedNames)}
+          </p>
+        )}
         {!filling && fillErrors.length > 0 && (
           <p aria-live="polite" className="select-text break-words text-xs text-danger">
             {fillErrors.join(' · ')}
@@ -361,12 +433,25 @@ export function UploadPage({ active }: PageProps) {
           <span className="text-sm text-ink-muted">{ordered.length > 0 ? progressText(totals) : ''}</span>
         </div>
 
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            className={secondary}
+            disabled={running || filling || chosen.length === 0}
+            title="Пометить отправленными только отмеченные файлы, например уже отправленные в портале вручную"
+            onClick={() => void markChosen()}
+          >
+            Отметить выбранные отправленными ({chosen.length})
+          </button>
+        </div>
+
         <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full table-fixed border-collapse text-sm">
             <colgroup>
               {COLUMNS.map(({ field, width }) => (
                 <col key={field} style={width ? { width } : undefined} />
               ))}
+              <col style={{ width: '140px' }} />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-surface text-left text-xs text-ink-muted">
               <tr>
@@ -382,6 +467,7 @@ export function UploadPage({ active }: PageProps) {
                     </button>
                   </th>
                 ))}
+                <th className="border-b border-line px-2 py-2 font-medium">Портал</th>
               </tr>
             </thead>
             <tbody>
@@ -391,11 +477,21 @@ export function UploadPage({ active }: PageProps) {
                   <tr key={row.filename} className="border-b border-line" style={{ height: THUMB_SIDE + ROW_PADDING }}>
                     <td className="px-2">
                       <div className="flex items-center gap-2">
+                        {uploadedSet.has(row.filename) ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`Выбрать ${row.filename}`}
+                            checked={selected.has(row.filename)}
+                            disabled={running || filling}
+                            onChange={(event) => toggleChosen(row.filename, event.target.checked)}
+                          />
+                        ) : (
+                          <span aria-hidden className="inline-block w-[13px] shrink-0" />
+                        )}
                         <Thumb key={row.path} path={row.path} side={THUMB_SIDE} />
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path} onDoubleClick={() => open(row.path)}>
                           {row.filename}
                         </span>
-                        <FillMark state={fileFill.get(row.filename)} />
                       </div>
                     </td>
                     <td className="px-2 text-ink-muted">{formatSize(row.size)}</td>
@@ -407,6 +503,9 @@ export function UploadPage({ active }: PageProps) {
                         <span aria-hidden className={`size-2.5 rounded-full ${view.dot}`} />
                         {view.label}
                       </span>
+                    </td>
+                    <td className="px-2">
+                      <FillMark state={fileFill.get(row.filename)} />
                     </td>
                   </tr>
                 )

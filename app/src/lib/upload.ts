@@ -129,3 +129,13 @@ export function prepareTrouble(report: PrepareReport): string {
   if (report.stopped) return 'Подготовка приостановлена'
   return ''
 }
+
+/** «Пропущено в портале: N»; empty when nothing was skipped. */
+export function skippedText(skipped: readonly string[]): string {
+  return skipped.length > 0 ? `Пропущено в портале: ${skipped.length}` : ''
+}
+
+/** Selected names that are still uploaded files: a selection never keeps a file that left the list. */
+export function stillUploaded(selected: ReadonlySet<string>, uploaded: readonly string[]): string[] {
+  return uploaded.filter((name) => selected.has(name))
+}

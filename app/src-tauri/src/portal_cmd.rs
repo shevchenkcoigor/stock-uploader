@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WebviewUrl, W
 
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
-use crate::core::portal::{self, FillOptions, GroupOutcome};
+use crate::core::portal::{self, CategoryGroup, FillOptions, GroupOutcome};
 use crate::core::{backup, state};
 use crate::db;
 use crate::error::{AppError, AppResult};
@@ -52,6 +52,7 @@ pub struct PortalFillResult {
     status: &'static str,
     steps: Vec<String>,
     error: Option<String>,
+    skipped: Vec<String>,
 }
 
 fn eval_error(error: tauri::Error) -> AppError {
@@ -122,12 +123,18 @@ fn fill_blocking(
                 && state.job_id.as_deref() == Some(job_id.as_str())
                 && state.status == portal::Status::Done
             {
-                return Ok(PortalFillResult { status: "done", steps: state.steps, error: None });
+                return Ok(PortalFillResult {
+                    status: "done",
+                    steps: state.steps,
+                    error: None,
+                    skipped: state.skipped,
+                });
             }
             return Ok(PortalFillResult {
                 status: "error",
                 steps: last_steps,
                 error: Some(portal::CANCELLED.to_string()),
+                skipped: Vec::new(),
             });
         }
         let state = portal::parse_state(&query(window, portal::STATE_CALL)?).map_err(AppError::Check)?;
@@ -139,7 +146,7 @@ fn fill_blocking(
             }
             if state.status.is_final() {
                 let status = if state.status == portal::Status::Done { "done" } else { "error" };
-                return Ok(PortalFillResult { status, steps: state.steps, error: state.error });
+                return Ok(PortalFillResult { status, steps: state.steps, error: state.error, skipped: state.skipped });
             }
         } else {
             foreign_polls += 1;
@@ -149,6 +156,7 @@ fn fill_blocking(
                     status: "error",
                     steps: last_steps,
                     error: Some(portal::FOREIGN_STATE_ERROR.to_string()),
+                    skipped: Vec::new(),
                 });
             }
         }
@@ -161,7 +169,12 @@ fn fill_blocking(
         };
         if let Some(message) = timed_out {
             stop_job(window);
-            return Ok(PortalFillResult { status: "error", steps: last_steps, error: Some(message.to_string()) });
+            return Ok(PortalFillResult {
+                status: "error",
+                steps: last_steps,
+                error: Some(message.to_string()),
+                skipped: Vec::new(),
+            });
         }
     }
 }
@@ -187,6 +200,7 @@ pub async fn portal_fill(
             save,
             job_id: "",
             files: None,
+            skip_missing: false,
         };
         fill_blocking(&app, &window, &options, &AtomicBool::new(false))
     })
@@ -203,6 +217,8 @@ pub struct PortalGroupResult {
     status: &'static str,
     steps: Vec<String>,
     error: Option<String>,
+    /// Names the portal does not list (already submitted), left out of the fill.
+    skipped: Vec<String>,
 }
 
 /// Shared between `portal_fill_uploaded` and `portal_fill_cancel`.
@@ -231,7 +247,7 @@ const RETRY_PAUSE_SECS: u32 = 20;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn error_result(message: impl Into<String>) -> PortalFillResult {
-    PortalFillResult { status: "error", steps: Vec::new(), error: Some(message.into()) }
+    PortalFillResult { status: "error", steps: Vec::new(), error: Some(message.into()), skipped: Vec::new() }
 }
 
 /// Sleeps `seconds`, checking the cancel flag every second; returns false when cancelled.
@@ -267,44 +283,213 @@ fn reload_and_wait(window: &WebviewWindow, cancel: &AtomicBool) -> bool {
     true
 }
 
-/// Fills one group, reloading the page and retrying while the portal has not listed the files yet; the
-/// `wait_minutes` budget starts with the group.
+/// How one pass over a group ended.
+enum GroupRun {
+    /// Finished, filled or failed; the result is final.
+    Done(PortalFillResult),
+    /// The files are not in the portal yet; the result holds that error and the group is to be tried again later.
+    Deferred(PortalFillResult),
+}
+
+/// Fills one group once. A wrong page is retried here (reloading the page) within what is left of the `wait_minutes` budget after `spent`; files
+/// that the portal does not list yet are not waited for here: the group comes back as `Deferred`.
 fn fill_group(
     app: &AppHandle,
     window: &WebviewWindow,
     options: &FillOptions,
     wait_minutes: u32,
+    spent: Duration,
     cancel: &AtomicBool,
-) -> PortalFillResult {
+) -> GroupRun {
     let group_started = Instant::now();
     let mut attempt = 1;
     loop {
         let mut result =
             fill_blocking(app, window, options, cancel).unwrap_or_else(|error| error_result(error.to_string()));
-        let elapsed = group_started.elapsed();
+        let elapsed = spent + group_started.elapsed();
         let cancelled = cancel.load(Ordering::SeqCst);
         let error = if result.status == "error" { result.error.as_deref() } else { None };
         match portal::next_step(error, cancelled, wait_minutes, elapsed, attempt) {
-            portal::Next::Finish => return result,
+            portal::Next::Finish => return GroupRun::Done(result),
+            portal::Next::Defer => return GroupRun::Deferred(result),
             portal::Next::Cancel => {
                 // Only a result that the cancel itself ended (a retry that was still pending) becomes cancelled.
                 if error.is_some_and(portal::is_retryable_error) {
                     result.error = Some(portal::CANCELLED.to_string());
                 }
-                return result;
+                return GroupRun::Done(result);
             }
             portal::Next::Retry => {}
         }
         let left = portal::minutes_left(wait_minutes, elapsed);
-        let _ = app.emit(WAIT_EVENT, format!("ждём файлы в портале, попытка {attempt}, осталось {left} мин"));
+        let _ = app.emit(WAIT_EVENT, format!("портал не готов, попытка {attempt}, осталось {left} мин"));
         if !pause(cancel, RETRY_PAUSE_SECS) || !reload_and_wait(window, cancel) {
             if cancel.load(Ordering::SeqCst) {
                 result.error = Some(portal::CANCELLED.to_string());
             }
-            return result;
+            return GroupRun::Done(result);
         }
         attempt += 1;
     }
+}
+
+/// Turns a group's result into the final record (without emitting anything).
+fn group_result(group: &CategoryGroup, result: PortalFillResult) -> PortalGroupResult {
+    PortalGroupResult {
+        category: group.category.clone(),
+        content_type: group.content_type.clone(),
+        files: group.files.clone(),
+        status: result.status,
+        steps: result.steps,
+        error: result.error,
+        skipped: result.skipped,
+    }
+}
+
+/// Emits the `portal-group` end event for a finished group.
+fn emit_finished(app: &AppHandle, result: &PortalGroupResult) {
+    let _ = app.emit(
+        GROUP_EVENT,
+        portal::group_finished(
+            &result.category,
+            &result.content_type,
+            &result.files,
+            result.status,
+            result.error.as_deref(),
+            &result.skipped,
+        ),
+    );
+}
+
+/// Parameters of one `portal_fill_uploaded` run.
+struct RunOptions {
+    generative_ai: bool,
+    fictional: bool,
+    save: bool,
+    wait_minutes: u32,
+}
+
+/// Runs one attempt at a group and reports its start; groups without a category fail at once.
+fn run_group(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    group: &CategoryGroup,
+    run: &RunOptions,
+    spent: Duration,
+    cancel: &AtomicBool,
+) -> GroupRun {
+    if group.category.is_empty() {
+        return GroupRun::Done(error_result("у файлов нет категории, они не отправлены"));
+    }
+    let _ = app.emit(GROUP_EVENT, portal::group_started(&group.category, &group.content_type, &group.files));
+    let options = FillOptions {
+        category: &group.category,
+        content_type: &group.content_type,
+        generative_ai: run.generative_ai,
+        fictional: run.fictional,
+        save: run.save,
+        job_id: "",
+        files: Some(&group.files),
+        skip_missing: true,
+    };
+    fill_group(app, window, &options, run.wait_minutes, spent, cancel)
+}
+
+/// The portal window and the run's state, as the scheduler in `core::portal` sees them.
+struct RunHost<'a> {
+    app: &'a AppHandle,
+    window: &'a WebviewWindow,
+    groups: &'a [CategoryGroup],
+    run: &'a RunOptions,
+    cancel: &'a AtomicBool,
+    started: Instant,
+    slots: Vec<Option<PortalGroupResult>>,
+}
+
+impl portal::Host for RunHost<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn attempt(&mut self, index: usize, spent: Duration) -> portal::Verdict {
+        let group = &self.groups[index];
+        let (result, verdict) = match run_group(self.app, self.window, group, self.run, spent, self.cancel) {
+            GroupRun::Done(result) if result.status == "error" => (result, portal::Verdict::Failed),
+            GroupRun::Done(result) => (result, portal::Verdict::Done),
+            GroupRun::Deferred(result) => (result, portal::Verdict::Missing),
+        };
+        let result = group_result(group, result);
+        if verdict != portal::Verdict::Missing {
+            emit_finished(self.app, &result);
+        }
+        self.slots[index] = Some(result);
+        verdict
+    }
+
+    fn waiting(&mut self, index: usize) {
+        let group = &self.groups[index];
+        let _ = self.app.emit(GROUP_EVENT, portal::group_waiting(&group.category, &group.content_type, &group.files));
+    }
+
+    fn wait_round(&mut self, groups: usize, attempt: u32, minutes_left: u64) -> portal::Round {
+        let _ = self.app.emit(
+            WAIT_EVENT,
+            format!("ждём файлы в портале: групп {groups}, попытка {attempt}, осталось {minutes_left} мин"),
+        );
+        if !pause(self.cancel, RETRY_PAUSE_SECS) {
+            return portal::Round::Cancelled;
+        }
+        if reload_and_wait(self.window, self.cancel) {
+            portal::Round::Ready
+        } else if self.cancelled() {
+            portal::Round::Cancelled
+        } else {
+            portal::Round::ReloadFailed
+        }
+    }
+}
+
+/// Fills every group as `portal::schedule` orders: a group whose files the portal does not list yet is deferred and
+/// does not block the others; the deferred ones are retried together until `wait_minutes` have passed. Results
+/// come in the groups' order; a group the run never reached has none.
+fn fill_groups(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    groups: &[CategoryGroup],
+    run: &RunOptions,
+    cancel: &AtomicBool,
+) -> Vec<PortalGroupResult> {
+    let mut host = RunHost {
+        app,
+        window,
+        groups,
+        run,
+        cancel,
+        started: Instant::now(),
+        slots: groups.iter().map(|_| None).collect(),
+    };
+    let fates = portal::schedule(&mut host, groups.len(), run.wait_minutes);
+    let mut slots = host.slots;
+    for (index, fate) in fates.into_iter().enumerate() {
+        let error = match fate {
+            portal::Fate::NotChecked => portal::NOT_CHECKED,
+            portal::Fate::ReloadFailed => portal::RELOAD_FAILED,
+            portal::Fate::Cancelled => portal::CANCELLED,
+            portal::Fate::Missing => "",
+            portal::Fate::NotRun | portal::Fate::Done | portal::Fate::Failed => continue,
+        };
+        let result = slots[index].get_or_insert_with(|| group_result(&groups[index], error_result(error)));
+        if !error.is_empty() {
+            result.status = "error";
+            result.error = Some(error.to_string());
+        }
+        emit_finished(app, result);
+    }
+    slots.into_iter().flatten().collect()
 }
 
 /// Asks the running `portal_fill_uploaded` to stop; it returns the results so far with a «отменено» group.
@@ -313,7 +498,7 @@ pub fn portal_fill_cancel(control: State<'_, PortalControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
 
-/// Fills the category and AI ticks, one category at a time, for the uploaded files, saving after each group when `save` is set; stops after the first error. With `wait_minutes > 0` a group whose files the portal has not listed yet is retried (page reload every ~20 s) until that many minutes have passed since the group started.
+/// Fills the category and AI ticks, one category at a time, for the uploaded files, saving after each group when `save` is set; stops after the first error. With `wait_minutes > 0` a group whose files the portal has not listed yet is deferred, the other groups go on, and the deferred ones are retried together (page reload every ~20 s) until that many minutes have passed since the last group was tried.
 #[tauri::command]
 pub async fn portal_fill_uploaded(
     app: AppHandle,
@@ -337,70 +522,8 @@ pub async fn portal_fill_uploaded(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
-        let mut results = Vec::new();
-        for group in groups {
-            if cancel.load(Ordering::SeqCst) {
-                let _ = app.emit(
-                    GROUP_EVENT,
-                    portal::group_finished(
-                        &group.category,
-                        &group.content_type,
-                        &group.files,
-                        "error",
-                        Some(portal::CANCELLED),
-                    ),
-                );
-                results.push(PortalGroupResult {
-                    category: group.category,
-                    content_type: group.content_type,
-                    files: group.files,
-                    status: "error",
-                    steps: Vec::new(),
-                    error: Some(portal::CANCELLED.to_string()),
-                });
-                break;
-            }
-            if !group.category.is_empty() {
-                let _ =
-                    app.emit(GROUP_EVENT, portal::group_started(&group.category, &group.content_type, &group.files));
-            }
-            let result = if group.category.is_empty() {
-                error_result("у файлов нет категории, они не отправлены")
-            } else {
-                let options = FillOptions {
-                    category: &group.category,
-                    content_type: &group.content_type,
-                    generative_ai,
-                    fictional,
-                    save,
-                    job_id: "",
-                    files: Some(&group.files),
-                };
-                fill_group(&app, &window, &options, wait_minutes, cancel)
-            };
-            let failed = result.status == "error";
-            let _ = app.emit(
-                GROUP_EVENT,
-                portal::group_finished(
-                    &group.category,
-                    &group.content_type,
-                    &group.files,
-                    result.status,
-                    result.error.as_deref(),
-                ),
-            );
-            results.push(PortalGroupResult {
-                category: group.category,
-                content_type: group.content_type,
-                files: group.files,
-                status: result.status,
-                steps: result.steps,
-                error: result.error,
-            });
-            if failed {
-                break;
-            }
-        }
+        let run = RunOptions { generative_ai, fictional, save, wait_minutes };
+        let results = fill_groups(&app, &window, &groups, &run, cancel);
         log_results(&results);
         notify_finished(&app, &results, wait_minutes);
         if let Some(main) = app.get_webview_window("main") {
@@ -421,8 +544,13 @@ fn log_results(results: &[PortalGroupResult]) {
     let written = backup::protected(&database, || {
         let conn = state::open_db(&database)?;
         for group in results {
-            let (level, message) =
-                portal::log_entry(&group.category, group.files.len(), &group.steps, group.error.as_deref());
+            let (level, message) = portal::log_entry(
+                &group.category,
+                group.files.len(),
+                &group.skipped,
+                &group.steps,
+                group.error.as_deref(),
+            );
             state::log_event(&conn, portal::LOG_COMMAND, &message, level, None)?;
         }
         Ok(())
@@ -434,8 +562,14 @@ fn log_results(results: &[PortalGroupResult]) {
 
 /// Shows the system notification for a finished run; a failure to show it is ignored.
 fn notify_finished(app: &AppHandle, results: &[PortalGroupResult], wait_minutes: u32) {
-    let outcomes: Vec<_> =
-        results.iter().map(|group| GroupOutcome { files: group.files.len(), error: group.error.as_deref() }).collect();
+    let outcomes: Vec<_> = results
+        .iter()
+        .map(|group| GroupOutcome {
+            files: group.files.len(),
+            skipped: group.skipped.len(),
+            error: group.error.as_deref(),
+        })
+        .collect();
     let (title, body) = portal::finish_notification(&outcomes, wait_minutes);
     let notification = app.notification();
     // Desktop platforms always report `Granted`; a failure to show the notification must not fail the run.

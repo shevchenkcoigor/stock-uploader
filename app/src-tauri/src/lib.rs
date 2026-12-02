@@ -57,6 +57,7 @@ pub fn run() {
             upload_cmd::upload_start,
             upload_cmd::upload_pause,
             upload_cmd::upload_mark_submitted,
+            upload_cmd::upload_mark_files_submitted,
             portal_cmd::portal_open,
             portal_cmd::portal_fill,
             portal_cmd::portal_fill_uploaded,

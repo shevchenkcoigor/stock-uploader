@@ -115,6 +115,12 @@ pub fn upload_pause(control: State<'_, UploadControl>) {
     control.0.request_stop();
 }
 
+/// Records that the uploaded files with these flat names were submitted in the portal; returns how many.
+#[tauri::command]
+pub async fn upload_mark_files_submitted(filenames: Vec<String>) -> AppResult<SubmittedReport> {
+    mutate(move |conn| submit::mark_files_submitted(conn, &filenames)).await
+}
+
 /// Records that everything uploaded was submitted in the portal (a manual step).
 #[tauri::command]
 pub async fn upload_mark_submitted() -> AppResult<SubmittedReport> {

@@ -21,9 +21,12 @@ pub struct FillOptions<'a> {
     pub save: bool,
     /// Identifies this run in the page's state; `fill_blocking` sets it for every run.
     pub job_id: &'a str,
-    /// Portal file names to select first; the script errors if any is missing on the page.
+    /// Portal file names to select first; the script errors if none is on the page (or, without
+    /// `skip_missing`, if any is missing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<&'a [String]>,
+    /// Select the names that are on the page and report the others in `skipped` instead of failing.
+    pub skip_missing: bool,
 }
 
 /// The files of one category and File type to fill in together, or the files that cannot be sent.
@@ -119,6 +122,9 @@ pub struct PortalState {
     pub steps: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Names from `files` that the portal does not list and that the run left out.
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 /// Parses what `eval_with_callback` delivers for `state()`: the callback value is JSON, and the script
@@ -169,6 +175,11 @@ pub fn minutes_left(wait_minutes: u32, elapsed: Duration) -> u64 {
 /// How many times a group is tried when the portal shows the wrong page (not logged in, not Uploads).
 pub const WRONG_PAGE_ATTEMPTS: u32 = 5;
 
+/// Whether the error means the group's files are not on the current Uploads page.
+pub fn is_files_missing_error(text: &str) -> bool {
+    text.trim_start().starts_with(FILES_MISSING_PREFIX)
+}
+
 /// Whether the error means the portal window is not on the Uploads page (or not logged in).
 pub fn is_wrong_page_error(text: &str) -> bool {
     text.trim_start().starts_with(WRONG_PAGE_PREFIX)
@@ -183,10 +194,13 @@ pub enum Next {
     Cancel,
     /// Wait, reload the page and try the group again.
     Retry,
+    /// Leave the group for later: its files are not in the portal yet, and the other groups must not wait for them.
+    Defer,
 }
 
 /// Decides the step after attempt number `attempt` (from 1) of a group: `error` is the attempt's error, if any,
-/// and `group_elapsed` the time since the group's first attempt.
+/// and `group_elapsed` the time since the group's first attempt. Missing files are deferred (the caller owns the
+/// wait budget of the deferred groups); a wrong page is retried in place, up to `WRONG_PAGE_ATTEMPTS`.
 pub fn next_step(
     error: Option<&str>,
     cancelled: bool,
@@ -200,14 +214,158 @@ pub fn next_step(
     let Some(error) = error.filter(|error| is_retryable_error(error)) else {
         return Next::Finish;
     };
+    if is_files_missing_error(error) {
+        return if wait_minutes > 0 { Next::Defer } else { Next::Finish };
+    }
     if !can_retry(wait_minutes, group_elapsed) || (is_wrong_page_error(error) && attempt >= WRONG_PAGE_ATTEMPTS) {
         return Next::Finish;
     }
     Next::Retry
 }
 
+/// How one attempt at a group ended, as the scheduler sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Filled.
+    Done,
+    /// Failed for good.
+    Failed,
+    /// The files are not in the portal yet.
+    Missing,
+}
+
+/// What a group ended with in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Not reached: the run stopped before it.
+    NotRun,
+    Done,
+    Failed,
+    /// The files never appeared within the budget.
+    Missing,
+    /// Deferred, then the run stopped on an error before it was tried again.
+    NotChecked,
+    /// Deferred, then the page could not be reloaded for a retry.
+    ReloadFailed,
+    Cancelled,
+}
+
+/// How a wait round (pause and page reload) ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Round {
+    Ready,
+    Cancelled,
+    ReloadFailed,
+}
+
+/// What the scheduler needs from the outside world: the groups, the clock and the portal window.
+pub trait Host {
+    fn cancelled(&self) -> bool;
+    /// Time since the run started, monotonic.
+    fn now(&self) -> Duration;
+    /// Tries group `index` once; `spent` is the wait budget already used.
+    fn attempt(&mut self, index: usize, spent: Duration) -> Verdict;
+    /// Group `index` is left for a retry.
+    fn waiting(&mut self, index: usize);
+    /// Announces retry round `attempt` for `groups` deferred groups, pauses and reloads the page.
+    fn wait_round(&mut self, groups: usize, attempt: u32, minutes_left: u64) -> Round;
+}
+
+fn mark(fates: &mut [Fate], indexes: &[usize], fate: Fate) {
+    for &index in indexes {
+        fates[index] = fate;
+    }
+}
+
+/// Decides the order of a run over `groups` groups: every group is tried once, in order; a group with missing
+/// files is deferred and does not block the others; then the deferred ones are retried in rounds while the
+/// `wait_minutes` budget (counted from the end of the first pass) lasts. A failure or a cancel stops the run; groups
+/// still deferred then end `NotChecked` or `Cancelled`. Returns one fate per group, in the groups' order.
+pub fn schedule(host: &mut impl Host, groups: usize, wait_minutes: u32) -> Vec<Fate> {
+    let mut fates = vec![Fate::NotRun; groups];
+    let mut deferred: Vec<usize> = Vec::new();
+    for index in 0..groups {
+        if host.cancelled() {
+            fates[index] = Fate::Cancelled;
+            mark(&mut fates, &deferred, Fate::Cancelled);
+            return fates;
+        }
+        match host.attempt(index, Duration::ZERO) {
+            Verdict::Done => fates[index] = Fate::Done,
+            Verdict::Failed => {
+                fates[index] = Fate::Failed;
+                let rest = if host.cancelled() { Fate::Cancelled } else { Fate::NotChecked };
+                mark(&mut fates, &deferred, rest);
+                return fates;
+            }
+            Verdict::Missing => {
+                host.waiting(index);
+                fates[index] = Fate::Missing;
+                deferred.push(index);
+            }
+        }
+    }
+    let start = host.now();
+    let mut round = 1;
+    while !deferred.is_empty() {
+        if host.cancelled() {
+            mark(&mut fates, &deferred, Fate::Cancelled);
+            break;
+        }
+        let spent = host.now().saturating_sub(start);
+        if !can_retry(wait_minutes, spent) {
+            break;
+        }
+        match host.wait_round(deferred.len(), round, minutes_left(wait_minutes, spent)) {
+            Round::Ready => {}
+            Round::Cancelled => {
+                mark(&mut fates, &deferred, Fate::Cancelled);
+                break;
+            }
+            Round::ReloadFailed => {
+                mark(&mut fates, &deferred, Fate::ReloadFailed);
+                break;
+            }
+        }
+        // The pause may have used up the budget.
+        if !can_retry(wait_minutes, host.now().saturating_sub(start)) {
+            break;
+        }
+        round += 1;
+        let mut still = Vec::new();
+        for (position, &index) in deferred.iter().enumerate() {
+            if host.cancelled() {
+                mark(&mut fates, &deferred[position..], Fate::Cancelled);
+                return fates;
+            }
+            match host.attempt(index, host.now().saturating_sub(start)) {
+                Verdict::Done => fates[index] = Fate::Done,
+                Verdict::Failed => {
+                    fates[index] = Fate::Failed;
+                    let rest = if host.cancelled() { Fate::Cancelled } else { Fate::NotChecked };
+                    mark(&mut fates, &deferred[position + 1..], rest);
+                    mark(&mut fates, &still, rest);
+                    return fates;
+                }
+                Verdict::Missing => {
+                    host.waiting(index);
+                    still.push(index);
+                }
+            }
+        }
+        deferred = still;
+    }
+    fates
+}
+
 /// Tells the user what to do when the portal never showed the Uploads page.
 const WRONG_PAGE_ADVICE: &str = "Откройте в окне портала страницу Uploads и войдите в аккаунт";
+
+/// The error text of a group that was never tried because the run stopped on an error.
+pub const NOT_CHECKED: &str = "не проверено: прогон остановлен";
+
+/// The error text of the deferred groups when the page could not be reloaded for a retry.
+pub const RELOAD_FAILED: &str = "не удалось перезагрузить страницу портала";
 
 /// The error text of the group that a cancelled run ends with.
 pub const CANCELLED: &str = "отменено";
@@ -216,20 +374,38 @@ pub const CANCELLED: &str = "отменено";
 #[derive(Debug, Clone, Copy)]
 pub struct GroupOutcome<'a> {
     pub files: usize,
+    pub skipped: usize,
     pub error: Option<&'a str>,
 }
 
-/// Title and body of the notification shown when a run ends; the last group holds the error, if any.
+/// Title and body of the notification shown when a run ends; a cancel wins, then a real error, then missing files.
 pub fn finish_notification(groups: &[GroupOutcome], wait_minutes: u32) -> (&'static str, String) {
-    match groups.last().and_then(|group| group.error) {
+    let errors = || groups.iter().filter_map(|group| group.error);
+    let error = errors()
+        .find(|error| *error == CANCELLED)
+        .or_else(|| errors().find(|error| !is_files_missing_error(error) && *error != NOT_CHECKED))
+        .or_else(|| errors().next());
+    match error {
         None => {
             let files: usize = groups.iter().map(|group| group.files).sum();
-            ("Портал заполнен", format!("Портал заполнен: {} групп, {files} файлов", groups.len()))
+            let skipped: usize = groups.iter().map(|group| group.skipped).sum();
+            let mut body = format!("Портал заполнен: {} групп, {files} файлов", groups.len());
+            if skipped > 0 {
+                body.push_str(&format!(
+                    ", пропущено {skipped}: нет в портале (отправлены на проверку или ещё не появились)"
+                ));
+            }
+            ("Портал заполнен", body)
         }
         Some(CANCELLED) => ("Заполнение отменено", "Заполнение отменено".to_string()),
         Some(error) if is_wrong_page_error(error) => ("Портал не готов", WRONG_PAGE_ADVICE.to_string()),
-        Some(error) if wait_minutes > 0 && is_retryable_error(error) => {
-            ("Файлы не появились в портале", format!("Файлы не появились в портале за {wait_minutes} мин"))
+        Some(error) if wait_minutes > 0 && is_files_missing_error(error) => {
+            let missing = errors().filter(|error| is_files_missing_error(error)).count();
+            let done = groups.iter().filter(|group| group.error.is_none()).count();
+            (
+                "Файлы не появились в портале",
+                format!("Не появились файлы: групп {missing}, за {wait_minutes} мин; заполнено групп: {done}"),
+            )
         }
         Some(error) => ("Ошибка заполнения портала", format!("Ошибка заполнения портала: {error}")),
     }
@@ -242,14 +418,21 @@ pub struct GroupEvent<'a> {
     pub category: &'a str,
     pub content_type: &'a str,
     pub files: &'a [String],
-    /// `running`, `done` or `error`.
+    /// `running`, `waiting` (files not in the portal yet, retried after the other groups), `done` or `error`.
     pub status: &'static str,
     pub error: Option<&'a str>,
+    /// Names the portal does not list, left out of the fill.
+    pub skipped: &'a [String],
 }
 
 /// The event for a group that starts.
 pub fn group_started<'a>(category: &'a str, content_type: &'a str, files: &'a [String]) -> GroupEvent<'a> {
-    GroupEvent { category, content_type, files, status: "running", error: None }
+    GroupEvent { category, content_type, files, status: "running", error: None, skipped: &[] }
+}
+
+/// The event for a group whose files are not in the portal yet: it waits for a retry while the other groups go on.
+pub fn group_waiting<'a>(category: &'a str, content_type: &'a str, files: &'a [String]) -> GroupEvent<'a> {
+    GroupEvent { category, content_type, files, status: "waiting", error: None, skipped: &[] }
 }
 
 /// The event for a group that ended with `status` (`done` or `error`) and the error text, if any.
@@ -259,8 +442,9 @@ pub fn group_finished<'a>(
     files: &'a [String],
     status: &'static str,
     error: Option<&'a str>,
+    skipped: &'a [String],
 ) -> GroupEvent<'a> {
-    GroupEvent { category, content_type, files, status, error }
+    GroupEvent { category, content_type, files, status, error, skipped }
 }
 
 /// The `command` value of the events that the portal fill writes to the Журнал.
@@ -268,13 +452,26 @@ pub const LOG_COMMAND: &str = "portal_fill";
 
 /// Level and message of the Журнал event for one finished group: the first line is the summary
 /// («Портал: <category>, файлов N: готово» or «…: ошибка: <error>»), the steps follow, one per line.
-pub fn log_entry(category: &str, files: usize, steps: &[String], error: Option<&str>) -> (&'static str, String) {
+pub fn log_entry(
+    category: &str,
+    files: usize,
+    skipped: &[String],
+    steps: &[String],
+    error: Option<&str>,
+) -> (&'static str, String) {
     let category = if category.is_empty() { "без категории" } else { category };
     let (level, outcome) = match error {
         None => ("info", "готово".to_string()),
         Some(error) => ("error", format!("ошибка: {error}")),
     };
     let mut message = format!("Портал: {category}, файлов {files}: {outcome}");
+    if !skipped.is_empty() {
+        message.push_str(&format!(
+            "\nпропущено {}: нет в портале (отправлены на проверку или ещё не появились): {}",
+            skipped.len(),
+            skipped.join(", ")
+        ));
+    }
     for step in steps {
         message.push('\n');
         message.push_str(step);
@@ -289,10 +486,10 @@ mod tests {
     #[test]
     fn log_entry_has_a_summary_line_then_the_steps() {
         let steps = vec!["выбрано 2 файла".to_string(), "категория".to_string()];
-        let (level, message) = log_entry("Animals", 2, &steps, None);
+        let (level, message) = log_entry("Animals", 2, &[], &steps, None);
         assert_eq!(level, "info");
         assert_eq!(message, "Портал: Animals, файлов 2: готово\nвыбрано 2 файла\nкатегория");
-        let (level, message) = log_entry("", 1, &[], Some("отменено"));
+        let (level, message) = log_entry("", 1, &[], &[], Some("отменено"));
         assert_eq!(level, "error");
         assert_eq!(message, "Портал: без категории, файлов 1: ошибка: отменено");
     }
@@ -303,11 +500,37 @@ mod tests {
         let started = serde_json::to_value(group_started("Animals", "photo", &files)).unwrap();
         assert_eq!(
             started,
-            serde_json::json!({"category": "Animals", "contentType": "photo", "files": ["a.jpg"], "status": "running", "error": null})
+            serde_json::json!({"category": "Animals", "contentType": "photo", "files": ["a.jpg"], "status": "running", "error": null, "skipped": []})
         );
-        let failed = serde_json::to_value(group_finished("Animals", "photo", &files, "error", Some("сбой"))).unwrap();
+        let failed =
+            serde_json::to_value(group_finished("Animals", "photo", &files, "error", Some("сбой"), &[])).unwrap();
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["error"], "сбой");
+    }
+
+    #[test]
+    fn state_reports_skipped_names() {
+        let state = parse_state(r#"{"jobId":"j","status":"done","skipped":["b.jpg"]}"#).unwrap();
+        assert_eq!(state.skipped, ["b.jpg"]);
+        assert!(parse_state(r#"{"status":"done"}"#).unwrap().skipped.is_empty());
+    }
+
+    #[test]
+    fn skipped_files_show_in_the_log_and_the_notification() {
+        let skipped = vec!["b.jpg".to_string(), "c.jpg".to_string()];
+        let (_, message) = log_entry("Food", 3, &skipped, &[], None);
+        assert_eq!(
+            message,
+            "Портал: Food, файлов 3: готово\nпропущено 2: нет в портале (отправлены на проверку или ещё не появились): b.jpg, c.jpg"
+        );
+        let groups = [GroupOutcome { files: 3, skipped: 2, error: None }];
+        let (_, body) = finish_notification(&groups, 0);
+        assert_eq!(
+            body,
+            "Портал заполнен: 1 групп, 3 файлов, пропущено 2: нет в портале (отправлены на проверку или ещё не появились)"
+        );
+        let event = serde_json::to_value(group_finished("Food", "photo", &[], "done", None, &skipped)).unwrap();
+        assert_eq!(event["skipped"], serde_json::json!(["b.jpg", "c.jpg"]));
     }
 
     #[test]
@@ -328,6 +551,7 @@ mod tests {
             save: false,
             job_id: "j9",
             files: None,
+            skip_missing: false,
         };
         assert!(run_call(&options).unwrap().contains(r#""jobId":"j9""#));
     }
@@ -342,8 +566,10 @@ mod tests {
         assert_eq!(next_step(None, false, 5, early, 1), Next::Finish);
         assert_eq!(next_step(Some("сбой"), false, 5, early, 1), Next::Finish);
         assert_eq!(next_step(missing, false, 0, early, 1), Next::Finish);
-        assert_eq!(next_step(missing, false, 5, early, 50), Next::Retry);
-        assert_eq!(next_step(missing, false, 5, Duration::from_secs(300), 1), Next::Finish);
+        assert_eq!(next_step(missing, false, 5, early, 50), Next::Defer);
+        assert_eq!(next_step(missing, false, 5, Duration::from_secs(300), 1), Next::Defer);
+        assert_eq!(next_step(page, false, 5, Duration::from_secs(300), 1), Next::Finish);
+        assert_eq!(next_step(page, false, 5, early, 1), Next::Retry);
         assert_eq!(next_step(page, false, 5, early, WRONG_PAGE_ATTEMPTS - 1), Next::Retry);
         assert_eq!(next_step(page, false, 5, early, WRONG_PAGE_ATTEMPTS), Next::Finish);
     }
@@ -351,7 +577,7 @@ mod tests {
     #[test]
     fn wrong_page_gets_its_own_notification() {
         let page = [GroupOutcome {
-            files: 1, error: Some("не та страница портала, не найдено: a")
+            files: 1, skipped: 0, error: Some("не та страница портала, не найдено: a")
         }];
         assert_eq!(finish_notification(&page, 5).1, WRONG_PAGE_ADVICE);
         assert_eq!(finish_notification(&page, 0).1, WRONG_PAGE_ADVICE);
@@ -359,17 +585,40 @@ mod tests {
 
     #[test]
     fn finish_notification_covers_every_outcome() {
-        let ok = [GroupOutcome { files: 2, error: None }, GroupOutcome { files: 3, error: None }];
+        let ok =
+            [GroupOutcome { files: 2, skipped: 0, error: None }, GroupOutcome { files: 3, skipped: 0, error: None }];
         assert_eq!(finish_notification(&ok, 0).1, "Портал заполнен: 2 групп, 5 файлов");
-        let cancelled = [GroupOutcome { files: 2, error: Some(CANCELLED) }];
+        let cancelled = [GroupOutcome { files: 2, skipped: 0, error: Some(CANCELLED) }];
         assert_eq!(finish_notification(&cancelled, 5).1, "Заполнение отменено");
         let missing = [GroupOutcome {
-            files: 1, error: Some("на текущей странице портала нет файлов: a")
+            files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
         }];
-        assert_eq!(finish_notification(&missing, 5).1, "Файлы не появились в портале за 5 мин");
+        assert_eq!(finish_notification(&missing, 5).1, "Не появились файлы: групп 1, за 5 мин; заполнено групп: 0");
+        let mixed = [
+            GroupOutcome {
+                files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
+            },
+            GroupOutcome { files: 4, skipped: 0, error: None },
+        ];
+        assert_eq!(finish_notification(&mixed, 5).1, "Не появились файлы: групп 1, за 5 мин; заполнено групп: 1");
+        let hard_after_missing = [
+            GroupOutcome {
+                files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
+            },
+            GroupOutcome { files: 4, skipped: 0, error: Some("сбой") },
+        ];
+        assert_eq!(finish_notification(&hard_after_missing, 5).1, "Ошибка заполнения портала: сбой");
         assert!(finish_notification(&missing, 0).1.starts_with("Ошибка заполнения портала: на текущей"));
-        let other = [GroupOutcome { files: 1, error: Some("сбой") }];
+        let other = [GroupOutcome { files: 1, skipped: 0, error: Some("сбой") }];
         assert_eq!(finish_notification(&other, 5).1, "Ошибка заполнения портала: сбой");
+    }
+
+    #[test]
+    fn waiting_event_has_its_own_status() {
+        let files = vec!["a.jpg".to_string()];
+        assert_eq!(serde_json::to_value(group_waiting("Food", "photo", &files)).unwrap()["status"], "waiting");
+        assert!(is_files_missing_error("на текущей странице портала нет файлов: a"));
+        assert!(!is_files_missing_error("не та страница портала"));
     }
 
     #[test]
@@ -404,6 +653,7 @@ mod tests {
             save: true,
             job_id: "j1",
             files: None,
+            skip_missing: false,
         };
         let call = run_call(&options).unwrap();
         assert!(call.starts_with("window.__stockPortal.run({"));
@@ -428,11 +678,13 @@ mod tests {
             save: false,
             job_id: "j2",
             files: Some(&files),
+            skip_missing: true,
         };
         let call = run_call(&options).unwrap();
         let json = call.strip_prefix("window.__stockPortal.run(").unwrap().strip_suffix(')').unwrap();
         let back: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(back["files"], serde_json::json!(["a.jpg", "b.jpg"]));
+        assert_eq!(back["skipMissing"], true);
     }
 
     #[test]
@@ -524,5 +776,110 @@ mod tests {
         assert!(parse_state("null").is_err());
         assert!(parse_state("not json").is_err());
         assert!(parse_state(r#""{\"status\":\"weird\"}""#).is_err());
+    }
+
+    struct Fake {
+        /// Verdicts per group, consumed one per attempt; the last one repeats.
+        script: Vec<Vec<Verdict>>,
+        log: Vec<String>,
+        clock: Duration,
+        cancel_after_attempts: Option<usize>,
+        attempts: usize,
+        reload: Round,
+    }
+
+    impl Fake {
+        fn new(script: Vec<Vec<Verdict>>) -> Self {
+            Fake {
+                script,
+                log: Vec::new(),
+                clock: Duration::ZERO,
+                cancel_after_attempts: None,
+                attempts: 0,
+                reload: Round::Ready,
+            }
+        }
+    }
+
+    impl Host for Fake {
+        fn cancelled(&self) -> bool {
+            self.cancel_after_attempts.is_some_and(|limit| self.attempts >= limit)
+        }
+        fn now(&self) -> Duration {
+            self.clock
+        }
+        fn attempt(&mut self, index: usize, spent: Duration) -> Verdict {
+            self.attempts += 1;
+            self.log.push(format!("try {index} @{}", spent.as_secs()));
+            let verdicts = &mut self.script[index];
+            if verdicts.len() > 1 { verdicts.remove(0) } else { verdicts[0] }
+        }
+        fn waiting(&mut self, index: usize) {
+            self.log.push(format!("wait {index}"));
+        }
+        fn wait_round(&mut self, groups: usize, attempt: u32, _left: u64) -> Round {
+            self.log.push(format!("round {attempt} of {groups}"));
+            self.clock += Duration::from_secs(20);
+            self.reload
+        }
+    }
+
+    use Fate::*;
+    use Verdict as V;
+
+    #[test]
+    fn a_missing_group_does_not_block_the_others() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done], vec![V::Done]]);
+        let fates = schedule(&mut host, 3, 5);
+        assert_eq!(&host.log[..4], ["try 0 @0", "wait 0", "try 1 @0", "try 2 @0"]);
+        assert_eq!(&host.log[4..6], ["round 1 of 1", "try 0 @20"]);
+        assert_eq!(fates[1], Done);
+        assert_eq!(fates[2], Done);
+    }
+
+    #[test]
+    fn a_deferred_group_is_found_in_a_later_round() {
+        let mut host = Fake::new(vec![vec![V::Missing, V::Missing, V::Done], vec![V::Done]]);
+        assert_eq!(schedule(&mut host, 2, 5), [Done, Done]);
+        assert!(host.log.contains(&"round 2 of 1".to_string()));
+    }
+
+    #[test]
+    fn a_group_that_never_appears_ends_missing_when_the_budget_is_spent() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done]]);
+        // 1 minute = three rounds of 20 s; the third pause uses the budget up before its attempt.
+        assert_eq!(schedule(&mut host, 2, 1), [Missing, Done]);
+        assert_eq!(host.log.iter().filter(|line| line.starts_with("try 0")).count(), 3);
+        let mut none = Fake::new(vec![vec![V::Missing]]);
+        assert_eq!(schedule(&mut none, 1, 0), [Missing]);
+        assert!(!none.log.iter().any(|line| line.starts_with("round")));
+    }
+
+    #[test]
+    fn a_hard_error_stops_the_run_and_leaves_deferred_groups_unchecked() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Failed], vec![V::Done]]);
+        assert_eq!(schedule(&mut host, 3, 5), [NotChecked, Failed, NotRun]);
+        let mut late = Fake::new(vec![vec![V::Missing], vec![V::Missing], vec![V::Done, V::Failed]]);
+        // group 2 is fine in pass 1; make group 1 fail in the retry round instead
+        late.script[1] = vec![V::Missing, V::Failed];
+        assert_eq!(schedule(&mut late, 3, 5), [NotChecked, Failed, Done]);
+    }
+
+    #[test]
+    fn a_failed_reload_ends_the_deferred_groups_with_their_own_fate() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done]]);
+        host.reload = Round::ReloadFailed;
+        assert_eq!(schedule(&mut host, 2, 5), [ReloadFailed, Done]);
+    }
+
+    #[test]
+    fn cancel_marks_the_deferred_groups_cancelled() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done], vec![V::Done]]);
+        host.cancel_after_attempts = Some(2);
+        assert_eq!(schedule(&mut host, 3, 5), [Cancelled, Done, Cancelled]);
+        assert!(!host.log.iter().any(|line| line.starts_with("round")));
+        let mut reloading = Fake::new(vec![vec![V::Missing]]);
+        reloading.reload = Round::Cancelled;
+        assert_eq!(schedule(&mut reloading, 1, 5), [Cancelled]);
     }
 }

@@ -11,11 +11,13 @@ export interface JobState {
   jobId: string
   status: JobStatus
   steps: string[]
+  /** Wanted files that were not on the page (only with skipMissing). */
+  skipped: string[]
   error?: string
 }
 
 /** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
-export const PORTAL_VERSION = 3
+export const PORTAL_VERSION = 4
 
 export interface StockPortal {
   readonly version: number
@@ -25,7 +27,7 @@ export interface StockPortal {
   cancel: () => void
 }
 
-const idleJob = (): JobState => ({ jobId: '', status: 'idle', steps: [] })
+const idleJob = (): JobState => ({ jobId: '', status: 'idle', steps: [], skipped: [] })
 
 export function createPortal(doc: Document): StockPortal {
   let job: JobState = idleJob()
@@ -42,14 +44,14 @@ export function createPortal(doc: Document): StockPortal {
       cancel.cancelled = true
       const flag: CancelFlag = { cancelled: false }
       cancel = flag
-      const current: JobState = { jobId: options.jobId, status: 'running', steps: [] }
+      const current: JobState = { jobId: options.jobId, status: 'running', steps: [], skipped: [] }
       job = current
       const previous = ended
       ended = (async () => {
         await previous
         try {
           throwIfCancelled(flag)
-          await fillSelected(doc, options, current.steps, { ...DEFAULT_TIMING, cancel: flag }, names, modifiers)
+          await fillSelected(doc, options, current.steps, { ...DEFAULT_TIMING, cancel: flag }, names, modifiers, current.skipped)
           current.status = 'done'
         } catch (reason) {
           current.status = 'error'
