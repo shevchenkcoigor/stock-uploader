@@ -564,7 +564,7 @@ var StockPortalBundle = (function(exports) {
 	}
 	// src/portal/inject.ts
 	/** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
-	var PORTAL_VERSION = 3;
+	var PORTAL_VERSION = 4;
 	var idleJob = () => ({
 		jobId: "",
 		status: "idle",
@@ -578,7 +578,7 @@ var StockPortalBundle = (function(exports) {
 		const names = /* @__PURE__ */ new Map();
 		const modifiers = {};
 		return {
-			version: 3,
+			version: 4,
 			run(options) {
 				cancel.cancelled = true;
 				const flag = { cancelled: false };
@@ -625,7 +625,7 @@ var StockPortalBundle = (function(exports) {
 	*/
 	function install(target, doc) {
 		const existing = target.__stockPortal;
-		if (existing && existing.version === 3) return;
+		if (existing && existing.version === 4) return;
 		if (existing && isRunning(existing)) return;
 		target.__stockPortal = createPortal(doc);
 	}

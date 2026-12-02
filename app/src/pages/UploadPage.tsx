@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
 import { Thumb } from '../components/Thumb'
 import {
@@ -76,36 +76,62 @@ function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'fi
 const errorLine = (group: PortalGroupResult): string =>
   `ОШИБКА${group.category ? ` (${group.category}, ${contentTypeName(group.contentType).toLowerCase()})` : ''}: ${group.error ?? ''}`
 
-/** Spinner while the file's group runs, a tick when filled, a cross with the error as its tooltip. */
+/** Icon plus a short label for the file's portal fill; nothing when the file was not part of a fill. */
 function FillMark({ state }: { state: FileFill | undefined }) {
   if (!state) return null
+  let icon: ReactNode
+  let text: string
+  let tone = 'text-ink-muted'
+  let hint: string
   if (state.status === 'running') {
-    return (
+    text = 'заполняется…'
+    hint = 'Заполняется в портале'
+    icon = (
       <span
         role="status"
         aria-label="Заполняется в портале"
-        title="Заполняется в портале"
         className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-accent"
       />
     )
-  }
-  if (state.status === 'done' && state.skipped) {
-    return (
-      <span role="img" aria-label="Нет в портале, пропущен" title={SKIPPED_HINT} className="shrink-0 text-ink-muted">
+  } else if (state.status === 'waiting') {
+    text = 'ждёт, нет в портале'
+    hint = 'Файлов пока нет в портале, группа будет заполнена позже'
+    icon = (
+      <span role="img" aria-label="Ждёт файлы в портале" className="shrink-0">
+        …
+      </span>
+    )
+  } else if (state.status === 'done' && state.skipped) {
+    text = 'нет в портале'
+    hint = SKIPPED_HINT
+    icon = (
+      <span role="img" aria-label="Нет в портале, пропущен" className="shrink-0">
         –
       </span>
     )
-  }
-  if (state.status === 'done') {
-    return (
-      <span role="img" aria-label="Заполнено в портале" title="Заполнено в портале" className="shrink-0 text-success">
+  } else if (state.status === 'done') {
+    text = 'заполнен'
+    hint = 'Заполнено в портале'
+    tone = 'text-success'
+    icon = (
+      <span role="img" aria-label="Заполнено в портале" className="shrink-0">
         ✓
+      </span>
+    )
+  } else {
+    text = 'ошибка'
+    hint = state.error ?? 'Ошибка'
+    tone = 'text-danger'
+    icon = (
+      <span role="img" aria-label="Ошибка заполнения" className="shrink-0">
+        ✗
       </span>
     )
   }
   return (
-    <span role="img" aria-label="Ошибка заполнения" title={state.error ?? 'Ошибка'} className="shrink-0 text-danger">
-      ✗
+    <span title={hint} className={`inline-flex min-w-0 items-center gap-1.5 ${tone}`}>
+      {icon}
+      <span className="truncate">{text}</span>
     </span>
   )
 }
@@ -425,6 +451,7 @@ export function UploadPage({ active }: PageProps) {
               {COLUMNS.map(({ field, width }) => (
                 <col key={field} style={width ? { width } : undefined} />
               ))}
+              <col style={{ width: '140px' }} />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-surface text-left text-xs text-ink-muted">
               <tr>
@@ -440,6 +467,7 @@ export function UploadPage({ active }: PageProps) {
                     </button>
                   </th>
                 ))}
+                <th className="border-b border-line px-2 py-2 font-medium">Портал</th>
               </tr>
             </thead>
             <tbody>
@@ -464,7 +492,6 @@ export function UploadPage({ active }: PageProps) {
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path} onDoubleClick={() => open(row.path)}>
                           {row.filename}
                         </span>
-                        <FillMark state={fileFill.get(row.filename)} />
                       </div>
                     </td>
                     <td className="px-2 text-ink-muted">{formatSize(row.size)}</td>
@@ -476,6 +503,9 @@ export function UploadPage({ active }: PageProps) {
                         <span aria-hidden className={`size-2.5 rounded-full ${view.dot}`} />
                         {view.label}
                       </span>
+                    </td>
+                    <td className="px-2">
+                      <FillMark state={fileFill.get(row.filename)} />
                     </td>
                   </tr>
                 )

@@ -208,7 +208,8 @@ export interface PortalGroupEvent {
   contentType: ContentType
   /** Flat SFTP file names, as the upload page lists them. */
   files: string[]
-  status: 'running' | 'done' | 'error'
+  /** `waiting`: the group's files are not in the portal yet; it is retried later and runs again. */
+  status: 'running' | 'waiting' | 'done' | 'error'
   error?: string | null
   /** Flat SFTP names of the group's files that were not in the portal and were left out. */
   skipped: string[]

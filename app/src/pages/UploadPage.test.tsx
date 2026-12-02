@@ -107,7 +107,7 @@ describe('Upload page', () => {
     act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done' } }))
     act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', error: 'нет файлов' } }))
     expect(screen.getByRole('img', { name: 'Заполнено в портале' })).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'Ошибка заполнения' }).getAttribute('title')).toBe('нет файлов')
+    expect(screen.getByText('ошибка').closest('[title]')?.getAttribute('title')).toBe('нет файлов')
     finish([
       { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: ['категория: People'] },
       { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', steps: ['шаг'], error: 'нет файлов' },
@@ -116,6 +116,33 @@ describe('Upload page', () => {
     // no step log on this page
     expect(screen.queryByText('Показать шаги')).toBeNull()
     expect(screen.queryByText('шаг')).toBeNull()
+  })
+
+  test('a waiting group shows «ждёт, нет в портале» in the Портал column, then the final state', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    let finish: (value: unknown) => void = () => undefined
+    invoke.mockImplementation((command: string, args?: unknown) =>
+      command === 'portal_fill_uploaded' ? new Promise((resolve) => (finish = resolve)) : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Заполнить'))
+    await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
+    const send = (status: string) =>
+      act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg'], status, skipped: [] } }))
+    send('waiting')
+    expect(screen.getByText('ждёт, нет в портале')).toBeTruthy()
+    expect(screen.queryByRole('status', { name: 'Заполняется в портале' })).toBeNull()
+    expect(screen.queryByText('ошибка')).toBeNull()
+    send('running')
+    expect(screen.queryByText('ждёт, нет в портале')).toBeNull()
+    expect(screen.getByText('заполняется…')).toBeTruthy()
+    send('done')
+    expect(screen.getByText('заполнен')).toBeTruthy()
+    finish([{ category: 'People', files: ['a.jpg'], status: 'done', steps: [], skipped: [] }])
+    await screen.findByRole('button', { name: /Заполнено 1 из/ })
   })
 
   test('shows the wait status while filling and cancels through the command', async () => {
