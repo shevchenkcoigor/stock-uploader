@@ -324,47 +324,40 @@ export function UploadPage({ active }: PageProps) {
   return (
     <div className="flex h-full flex-col gap-4 p-6">
       <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="shrink-0 whitespace-nowrap">
             <h2 className="text-base font-semibold">Очередь загрузки</h2>
             <p className="text-sm text-ink-muted">{ordered.length > 0 ? summaryText(totals) : 'В очереди пусто'}</p>
           </div>
-          <button type="button" className={secondary} disabled={running || totals.failed === 0} onClick={() => void run()}>
-            Повторить ошибки
-          </button>
-          <button type="button" className={secondary} disabled={!running || askingKey} onClick={pause}>
-            Пауза
-          </button>
-          <button
-            type="button"
-            disabled={running || !waiting}
-            title={hint}
-            onClick={() => void run()}
-            className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
-          >
-            Загрузить
-          </button>
-          <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
-            Открыть портал
-          </button>
-          <button
-            type="button"
-            className={secondary}
-            disabled={running || totals.uploaded === 0}
-            title="Когда категории выбраны в портале и загруженные файлы отправлены на проверку"
-            onClick={() => void markSubmitted()}
-          >
-            Отметить отправленным
-          </button>
-          <button
-            type="button"
-            className={secondary}
-            disabled={running || filling || chosen.length === 0}
-            title="Пометить отправленными только отмеченные файлы, например уже отправленные в портале вручную"
-            onClick={() => void markChosen()}
-          >
-            Отметить выбранные отправленными ({chosen.length})
-          </button>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+            <button type="button" className={secondary} disabled={running || totals.failed === 0} onClick={() => void run()}>
+              Повторить ошибки
+            </button>
+            <button type="button" className={secondary} disabled={!running || askingKey} onClick={pause}>
+              Пауза
+            </button>
+            <button
+              type="button"
+              disabled={running || !waiting}
+              title={hint}
+              onClick={() => void run()}
+              className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              Загрузить
+            </button>
+            <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
+              Открыть портал
+            </button>
+            <button
+              type="button"
+              className={secondary}
+              disabled={running || totals.uploaded === 0}
+              title="Когда категории выбраны в портале и загруженные файлы отправлены на проверку"
+              onClick={() => void markSubmitted()}
+            >
+              Отметить отправленным
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2 text-sm">
@@ -412,6 +405,18 @@ export function UploadPage({ active }: PageProps) {
             <Bar fraction={fractionOf(totals)} label="Общий прогресс" />
           </div>
           <span className="text-sm text-ink-muted">{ordered.length > 0 ? progressText(totals) : ''}</span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            className={secondary}
+            disabled={running || filling || chosen.length === 0}
+            title="Пометить отправленными только отмеченные файлы, например уже отправленные в портале вручную"
+            onClick={() => void markChosen()}
+          >
+            Отметить выбранные отправленными ({chosen.length})
+          </button>
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto">
