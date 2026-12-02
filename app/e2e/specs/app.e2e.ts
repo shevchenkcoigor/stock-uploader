@@ -240,7 +240,7 @@ describe('the app window', () => {
   it('offers the upload once files are described, but not «submitted»', async () => {
     await openPage('3. Загрузка')
     await expect(button('Загрузить')).toBeEnabled()
-    await expect($('input[aria-label="Отметить все"]')).toBeDisabled()
+    await expect(visiblePage().$('input[aria-label="Выбрать все файлы"]')).toBeDisabled()
     await expect(button('Пауза')).toBeDisabled()
     await screenshot('upload-ready')
   })
@@ -347,7 +347,7 @@ describe('the app window', () => {
       for (const keyword of file.keywords) expect(text).toContain(`<rdf:li>${keyword}</rdf:li>`)
     }
     await expect(button('Загрузить')).toBeDisabled()
-    await expect($('input[aria-label="Отметить все"]')).toBeEnabled()
+    await expect(visiblePage().$('input[aria-label="Выбрать все файлы"]')).toBeEnabled()
     await screenshot('upload-done')
   })
 
@@ -363,11 +363,11 @@ describe('the app window', () => {
   })
 
   it('marks the uploaded files as submitted', async () => {
-    await $('input[aria-label="Отметить все"]').click()
+    await visiblePage().$('input[aria-label="Выбрать все файлы"]').click()
     await button('Отметить выбранные отправленными (2)').click()
     await expectText('Отмечено отправленными: 2')
     expect(statuses()).toEqual(['submitted', 'submitted'])
-    await expect($('input[aria-label="Отметить все"]')).toBeDisabled()
+    await expect(visiblePage().$('input[aria-label="Выбрать все файлы"]')).toBeDisabled()
     await expect(button('Загрузить')).toBeDisabled()
     await screenshot('upload-submitted')
   })

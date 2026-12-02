@@ -467,7 +467,7 @@ export function UploadPage({ active }: PageProps) {
                       {field === 'name' && (
                         <input
                           type="checkbox"
-                          aria-label="Отметить все"
+                          aria-label="Выбрать все файлы"
                           title="Отметить все файлы со статусом «На SFTP»"
                           checked={markable === 'all'}
                           ref={(box) => {

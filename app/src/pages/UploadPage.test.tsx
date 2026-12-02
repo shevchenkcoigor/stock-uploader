@@ -299,7 +299,7 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     // only uploaded files have a checkbox
-    expect(screen.getAllByRole('checkbox', { name: /^Выбрать / })).toHaveLength(2)
+    expect(screen.getAllByRole('checkbox', { name: /^Выбрать (?!все файлы)/ })).toHaveLength(2)
     expect((button('Отметить выбранные отправленными (0)') as HTMLButtonElement).disabled).toBe(true)
     await user.click(screen.getByRole('checkbox', { name: 'Выбрать b.jpg' }))
     await user.click(button('Отметить выбранные отправленными (1)'))
@@ -319,7 +319,7 @@ describe('Upload page', () => {
     expect(screen.queryAllByRole('combobox')).toEqual([])
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 2. Уже на SFTP, не загружаются повторно: 0')
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
-    expect((screen.getByRole('checkbox', { name: 'Отметить все' }) as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement).disabled).toBe(true)
   })
 
   test('the row menu opens the file, and a failed open is shown', async () => {
@@ -356,7 +356,7 @@ describe('Upload page', () => {
     expect(backend.calls()).toEqual(['upload_prepare', 'upload_start'])
     expect(invoke).toHaveBeenCalledWith('upload_prepare')
     expect(invoke).toHaveBeenCalledWith('upload_start')
-    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Отметить все' }) as HTMLInputElement).disabled).toBe(false))
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement).disabled).toBe(false))
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -409,7 +409,7 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     expect(screen.queryByRole('button', { name: 'Отметить отправленным' })).toBeNull()
-    const all = screen.getByRole('checkbox', { name: 'Отметить все' }) as HTMLInputElement
+    const all = screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement
     await user.click(screen.getByRole('checkbox', { name: 'Выбрать a.jpg' }))
     expect(all.indeterminate).toBe(true)
     await user.click(all)
