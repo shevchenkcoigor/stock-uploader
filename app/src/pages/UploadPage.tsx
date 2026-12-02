@@ -13,6 +13,7 @@ import {
   type UploadProgress,
   type UploadReport,
 } from '../lib/api'
+import { contentTypeName } from '../lib/contentTypes'
 import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
@@ -68,7 +69,7 @@ function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'fi
 }
 
 const errorLine = (group: PortalGroupResult): string =>
-  `ОШИБКА${group.category ? ` (${group.category})` : ''}: ${group.error ?? ''}`
+  `ОШИБКА${group.category ? ` (${group.category}, ${contentTypeName(group.contentType).toLowerCase()})` : ''}: ${group.error ?? ''}`
 
 /** Spinner while the file's group runs, a tick when filled, a cross with the error as its tooltip. */
 function FillMark({ state }: { state: FileFill | undefined }) {

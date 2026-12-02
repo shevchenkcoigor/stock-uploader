@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::categories::{CATEGORIES, category_menu, is_category_code};
 use super::imaging;
 use super::metadata::{AI_TERMS, MAX_KEYWORDS, MAX_TITLE_CHARS, keyword_problem};
+use super::state::CONTENT_TYPES;
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// (model id, short note shown in the picker); extend this list when new models appear.
@@ -26,7 +27,6 @@ pub const MODELS: [(&str, &str); 4] = [
     ("claude-opus-5-5", "stronger still, much heavier on limits"),
     ("claude-fable-5-2", "most capable, heaviest on limits"),
 ];
-const CONTENT_TYPES: [&str; 2] = ["photo", "illustration"];
 const PREVIEW_MAX_SIDE: u32 = 1568;
 const PREVIEW_QUALITY: u8 = 85;
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);

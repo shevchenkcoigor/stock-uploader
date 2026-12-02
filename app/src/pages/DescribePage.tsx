@@ -139,7 +139,7 @@ export function DescribePage({ active }: PageProps) {
           total={visible.length}
           showSelectAll={state.view === 'tiles'}
           onToggleAll={state.toggleAll}
-          onApply={(tag, category, status) => void actions.bulk(tag, category, status)}
+          onApply={(tag, category, contentType, status) => void actions.bulk(tag, category, contentType, status)}
         />
 
         <div ref={listRef} className="min-h-0 flex-1 overflow-auto">

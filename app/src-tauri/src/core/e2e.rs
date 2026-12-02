@@ -196,8 +196,15 @@ fn a_title_edited_after_preparing_blocks_the_upload_until_the_copy_is_refreshed(
     prepare_pending(&conn, &export_dir, AI_LABEL, &mut |_, _, _| {}, &|| false).unwrap();
 
     let keywords = ["fox".to_string(), "snow".to_string()];
-    state::update_metadata(&conn, "shot1.jpg", "Arctic fox resting on a snowy hill Generative AI", &keywords, "1")
-        .unwrap();
+    state::update_metadata(
+        &conn,
+        "shot1.jpg",
+        "Arctic fox resting on a snowy hill Generative AI",
+        &keywords,
+        "1",
+        None,
+    )
+    .unwrap();
     let stale = upload_pending(&conn, connect_to(&server), &mut |_| {}, &|| false).unwrap();
     assert!(stale.blocked.is_some());
     assert!(server.lock().unwrap().puts.is_empty());

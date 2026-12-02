@@ -8,6 +8,7 @@ var StockPortalBundle = (function(exports) {
 		label: "label",
 		checkbox: "input[type=\"checkbox\"]",
 		sidePanel: "[data-t=\"content-side-panel\"]",
+		contentTypeSelect: "[data-t=\"content-side-panel\"] select[name=\"contentType\"]",
 		categorySelect: "[data-t=\"content-tagger-category-wrapper\"] select[name=\"category\"]",
 		categoryButton: "[data-t=\"content-tagger-category-wrapper\"] button[data-t=\"content-tagger-category-select\"]",
 		generativeAi: "input#content-tagger-generative-ai-checkbox",
@@ -15,6 +16,14 @@ var StockPortalBundle = (function(exports) {
 		saveWork: "button[data-t=\"save-work\"]",
 		fileIds: "[data-t=\"asset-sidebar-footer-file-ids\"]",
 		submit: "button[data-t=\"submit-moderation-button\"]"
+	};
+	/**
+	* Option texts of the File type select (English portal). Options are found by text, not by value: the values
+	* (`1`, `2` in the fixture) were never checked against the real portal.
+	*/
+	var CONTENT_TYPE_TEXT = {
+		photo: "Photos",
+		illustration: "Illustrations"
 	};
 	var SELECT_ALL_TEXT = "Select All";
 	/** Thumbnail file names look like `220_F_<file id>_<hash>.jpg`. */
@@ -44,6 +53,44 @@ var StockPortalBundle = (function(exports) {
 			currentValue: () => select.value || null,
 			valueFor: (name) => {
 				return Array.from(select.options).find((item) => item.text.trim() === name)?.value || null;
+			}
+		};
+	}
+	var CONTENT_TYPE_TEXTS = Object.values(CONTENT_TYPE_TEXT);
+	/**
+	* The File type dropdown button: its data-t was not captured from the real portal, so it is the button in the
+	* side panel (outside the category wrapper) whose text is one of the two type names.
+	*/
+	function contentTypeButtonOf(doc) {
+		const panel = doc.querySelector(SELECTORS.sidePanel);
+		return Array.from(panel?.querySelectorAll("button") ?? []).find((button) => CONTENT_TYPE_TEXTS.includes(button.textContent?.trim() ?? "") && button.closest("[data-t=\"content-tagger-category-wrapper\"]") === null) ?? null;
+	}
+	function contentTypeOf(doc) {
+		const button = contentTypeButtonOf(doc);
+		if (button) {
+			const currentLabel = () => button.textContent?.trim() ?? "";
+			return {
+				button,
+				select: null,
+				valueFor: () => null,
+				currentLabel,
+				matches: (type) => currentLabel() === CONTENT_TYPE_TEXT[type]
+			};
+		}
+		const select = doc.querySelector(SELECTORS.contentTypeSelect);
+		if (!select) return null;
+		const valueFor = (type) => {
+			const option = Array.from(select.options).find((item) => item.text.trim() === CONTENT_TYPE_TEXT[type]);
+			return option ? option.value : null;
+		};
+		return {
+			button: null,
+			select,
+			valueFor,
+			currentLabel: () => select.selectedOptions[0]?.text.trim() ?? "",
+			matches: (type) => {
+				const value = valueFor(type);
+				return value !== null && select.value === value;
 			}
 		};
 	}
@@ -83,6 +130,7 @@ var StockPortalBundle = (function(exports) {
 			selectAll: selectAllOf(doc),
 			sidePanel: doc.querySelector(SELECTORS.sidePanel),
 			category: categoryOf(doc),
+			contentType: contentTypeOf(doc),
 			generativeAi,
 			fictional: generativeAi?.checked ? doc.querySelector(SELECTORS.fictional) : null,
 			saveWork: doc.querySelector(SELECTORS.saveWork),
@@ -113,6 +161,7 @@ var StockPortalBundle = (function(exports) {
 		const found = locatePortal(doc);
 		return preflightResult({
 			sidePanel: found.sidePanel !== null,
+			contentType: found.contentType !== null,
 			category: found.category !== null,
 			generativeAi: found.generativeAi !== null,
 			fictional: !found.generativeAi?.checked || found.fictional !== null,
@@ -298,6 +347,11 @@ var StockPortalBundle = (function(exports) {
 		if (!category) throw new Error("нет выбора категории");
 		return category;
 	}
+	function selectContentType(doc) {
+		const control = locatePortal(doc).contentType;
+		if (!control) throw new Error("нет выбора типа файла");
+		return control;
+	}
 	var label = (control) => control.button.textContent?.trim() ?? "";
 	function setSelectValue(select, value) {
 		const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
@@ -309,22 +363,40 @@ var StockPortalBundle = (function(exports) {
 	function categoryTaken(control, name, value) {
 		return control.select.value === value && label(control) === name;
 	}
-	async function chooseByButton(doc, control, name, timing) {
-		control.button.click();
+	async function chooseByButton(doc, button, name, what, timing) {
+		button.click();
 		const option = await waitFor(() => Array.from(doc.querySelectorAll(OPTION_LIST)).find((item) => item.textContent?.trim() === name), timing.settleMs, timing.pollMs, timing.cancel);
-		if (!option) throw new Error(`в списке категорий нет «${name}»`);
+		if (!option) throw new Error(`в списке ${what} нет «${name}»`);
 		option.click();
+	}
+	async function setContentType(doc, type, timing, steps) {
+		throwIfCancelled(timing.cancel);
+		const control = selectContentType(doc);
+		const wanted = CONTENT_TYPE_NAME[type];
+		if (control.button) {
+			if (!control.matches(type)) await chooseByButton(doc, control.button, wanted, "типов файла", timing);
+		} else if (control.select) {
+			const value = control.valueFor(type);
+			if (value === null) throw new Error(`типа файла «${wanted}» нет в списке портала`);
+			if (control.select.value !== value) setSelectValue(control.select, value);
+		}
+		const taken = () => locatePortal(doc).contentType?.matches(type) === true;
+		if (!await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel)) throw new Error(`тип файла не установился: в портале «${locatePortal(doc).contentType?.currentLabel() ?? "нет выбора"}»`);
+		steps.push(`тип файла: ${control.currentLabel()}`);
 	}
 	async function setCategory(doc, name, timing, steps) {
 		throwIfCancelled(timing.cancel);
-		const control = selectCategory(doc);
-		const value = control.valueFor(name);
+		const value = await waitFor(() => locatePortal(doc).category?.valueFor(name), timing.settleMs, timing.pollMs, timing.cancel);
 		if (value === null) throw new Error(`категории «${name}» нет в списке портала`);
-		const taken = () => categoryTaken(selectCategory(doc), name, value);
+		const control = selectCategory(doc);
+		const taken = () => {
+			const now = locatePortal(doc).category;
+			return now !== null && categoryTaken(now, name, value);
+		};
 		setSelectValue(control.select, value);
 		if (!await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel)) {
 			steps.push("select не принял значение, выбираю через список");
-			await chooseByButton(doc, selectCategory(doc), name, timing);
+			await chooseByButton(doc, selectCategory(doc).button, name, "категорий", timing);
 			if (!await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel)) {
 				const now = selectCategory(doc);
 				throw new Error(`категория не установилась: select=${now.select.value}, кнопка «${label(now)}»`);
@@ -347,6 +419,7 @@ var StockPortalBundle = (function(exports) {
 	function panelState(doc) {
 		const found = locatePortal(doc);
 		return {
+			contentTypeLabel: found.contentType?.currentLabel() ?? "",
 			categoryValue: found.category?.select.value ?? "",
 			categoryLabel: found.category ? label(found.category) : "",
 			ai: found.generativeAi?.checked ?? null,
@@ -392,17 +465,23 @@ var StockPortalBundle = (function(exports) {
 			await sleep(timing.pollMs);
 		}
 	}
-	function describeState(category, ai, fictional) {
-		return `категория «${category}», AI ${ai ? "да" : "нет"}, fictional ${fictional ? "да" : "нет"}`;
+	var CONTENT_TYPE_NAME = {
+		photo: "Photos",
+		illustration: "Illustrations"
+	};
+	function describeState(type, category, ai, fictional) {
+		return `тип файла «${type}», категория «${category}», AI ${ai ? "да" : "нет"}, fictional ${fictional ? "да" : "нет"}`;
 	}
 	/** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
 	function mismatch(doc, options, categoryValue) {
 		const state = panelState(doc);
 		const fictional = options.generativeAi && options.fictional;
-		if (state.categoryValue === categoryValue && state.categoryLabel === options.category && (state.ai ?? false) === options.generativeAi && (state.fictional ?? false) === fictional) return null;
-		return `ожидалось: ${describeState(options.category, options.generativeAi, fictional)}; в портале: ${describeState(state.categoryLabel, state.ai ?? false, state.fictional ?? false)}`;
+		const typeText = CONTENT_TYPE_NAME[options.contentType];
+		if (locatePortal(doc).contentType?.matches(options.contentType) === true && state.categoryValue === categoryValue && state.categoryLabel === options.category && (state.ai ?? false) === options.generativeAi && (state.fictional ?? false) === fictional) return null;
+		return `ожидалось: ${describeState(typeText, options.category, options.generativeAi, fictional)}; в портале: ${describeState(state.contentTypeLabel, state.categoryLabel, state.ai ?? false, state.fictional ?? false)}`;
 	}
 	async function apply(doc, options, timing, steps) {
+		await setContentType(doc, options.contentType, timing, steps);
 		await setCategory(doc, options.category, timing, steps);
 		await setChecked(() => locatePortal(doc).generativeAi, options.generativeAi, "Created using generative AI", timing, steps);
 		if (options.generativeAi && options.fictional) {
@@ -480,7 +559,7 @@ var StockPortalBundle = (function(exports) {
 	}
 	// src/portal/inject.ts
 	/** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
-	var PORTAL_VERSION = 2;
+	var PORTAL_VERSION = 3;
 	var idleJob = () => ({
 		jobId: "",
 		status: "idle",
@@ -493,7 +572,7 @@ var StockPortalBundle = (function(exports) {
 		const names = /* @__PURE__ */ new Map();
 		const modifiers = {};
 		return {
-			version: 2,
+			version: 3,
 			run(options) {
 				cancel.cancelled = true;
 				const flag = { cancelled: false };
@@ -539,7 +618,7 @@ var StockPortalBundle = (function(exports) {
 	*/
 	function install(target, doc) {
 		const existing = target.__stockPortal;
-		if (existing && existing.version === 2) return;
+		if (existing && existing.version === 3) return;
 		if (existing && isRunning(existing)) return;
 		target.__stockPortal = createPortal(doc);
 	}

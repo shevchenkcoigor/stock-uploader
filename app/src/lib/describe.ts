@@ -8,7 +8,7 @@ export const EDITABLE_STATUSES = ['needs_metadata', 'pending', 'review', 'upload
 export const RECAPTIONABLE: readonly string[] = ['needs_metadata', 'pending', 'review']
 const BYTES_IN_MB = 1024 * 1024
 
-export type SortField = 'name' | 'title' | 'keywords' | 'category' | 'resolution' | 'size' | 'status'
+export type SortField = 'name' | 'title' | 'keywords' | 'category' | 'contentType' | 'resolution' | 'size' | 'status'
 export type Dimensions = Readonly<Record<string, readonly [number, number]>>
 
 /** 'a, b,, a' -> ['a', 'b']: trimmed, no empty or repeated tags, order kept. */
@@ -37,6 +37,8 @@ function sortKey(field: SortField, row: FileRow, sizes: Dimensions): Key {
       return [row.keywords.length === 0, row.keywords.join(', ').toLowerCase()]
     case 'category':
       return [!row.category, categoryName(row.category).toLowerCase()]
+    case 'contentType':
+      return [row.contentType === 'illustration']
     case 'resolution':
       return [width * height, width] // more pixels sort later; unreadable files (0) come first
     case 'size':

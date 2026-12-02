@@ -162,7 +162,7 @@ describe('selectFiles', () => {
       })
 
       it('is used by fillSelected only when files are given', async () => {
-        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false, jobId: 'job-1' }
+        const options: FillOptions = { category: 'People', contentType: 'photo', generativeAi: false, fictional: false, save: false, jobId: 'job-1' }
         const select = document.querySelector<HTMLSelectElement>('select[name="category"]')
         select?.addEventListener('change', () => {
           const button = document.querySelector('button[data-t="content-tagger-category-select"]')

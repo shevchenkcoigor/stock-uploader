@@ -1,14 +1,15 @@
 import { EditableCell } from '../../components/EditableCell'
 import { StatusMenu } from '../../components/StatusMenu'
 import { Thumb } from '../../components/Thumb'
-import type { FileRow } from '../../lib/api'
+import type { ContentType, FileRow } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
+import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { formatSize, parseKeywords, resolutionText, type Dimensions, type SortField } from '../../lib/describe'
 import type { Modifiers } from './useDescribe'
 
 const NAME_COLUMN_BASE = 130 // room for the checkbox and a file name; the picture comes on top of it
 // Narrowest widths of a table without resolution and size: title and keywords (100 each), category, status.
-const OTHER_COLUMNS_MIN = 2 * 100 + 130 + 150
+const OTHER_COLUMNS_MIN = 2 * 100 + 130 + 105 + 150
 const ROW_PADDING = 8
 const TWO_LINE_THUMB = 40 // from this thumbnail height a row holds two lines of text
 
@@ -17,6 +18,7 @@ const COLUMNS: ReadonlyArray<{ field: SortField; title: string }> = [
   { field: 'title', title: 'Заголовок' },
   { field: 'keywords', title: 'Ключевые слова' },
   { field: 'category', title: 'Категория' },
+  { field: 'contentType', title: 'Тип' },
   { field: 'resolution', title: 'Разрешение' },
   { field: 'size', title: 'Размер' },
   { field: 'status', title: 'Статус' },
@@ -25,6 +27,7 @@ const COLUMNS: ReadonlyArray<{ field: SortField; title: string }> = [
 // of the open file shows both) and narrows the category.
 const COLUMN_CLASSES: Partial<Record<SortField, string>> = {
   category: 'w-[130px] @min-[1000px]:w-[170px]',
+  contentType: 'w-[105px]',
   resolution: 'w-[115px] @max-[1000px]:hidden',
   size: 'w-[80px] @max-[1000px]:hidden',
   status: 'w-[150px]',
@@ -42,7 +45,7 @@ interface Props {
   onSelect: (filename: string, modifiers: Modifiers) => void
   onToggleMark: (filename: string) => void
   onToggleAll: () => void
-  onSave: (filename: string, title: string, keywords: string[], category: string) => void
+  onSave: (filename: string, title: string, keywords: string[], category: string, contentType?: ContentType) => void
   onStatus: (filename: string, status: string) => void
   onOpen: (path: string) => void
 }
@@ -142,6 +145,20 @@ export function FilesTable(props: Props) {
                   <option value="">Нет категории</option>
                   {CATEGORY_OPTIONS.map(({ code, name }) => (
                     <option key={code} value={code}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </td>
+              <td className="px-1" onClick={(event) => event.stopPropagation()}>
+                <select
+                  value={row.contentType}
+                  aria-label="Тип файла"
+                  onChange={(event) => props.onSave(row.filename, row.title, row.keywords, row.category, event.target.value as ContentType)}
+                  className="h-8 w-full rounded border border-transparent bg-transparent px-1 text-sm outline-none hover:border-line-strong focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {CONTENT_TYPE_OPTIONS.map(({ value, name }) => (
+                    <option key={value} value={value}>
                       {name}
                     </option>
                   ))}

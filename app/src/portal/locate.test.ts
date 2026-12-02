@@ -40,6 +40,33 @@ describe('portal locators', () => {
     expect(category?.valueFor('Nope')).toBeNull()
   })
 
+  it('finds the File type select and maps our types to its options by their text', () => {
+    const { contentType } = locatePortal(document)
+    expect(contentType?.select?.name).toBe('contentType')
+    expect(contentType?.valueFor('photo')).toBe('1')
+    expect(contentType?.valueFor('illustration')).toBe('2')
+    document.querySelectorAll('select[name="contentType"] option').forEach((option) => ((option as HTMLOptionElement).value = `v-${option.textContent}`))
+    expect(locatePortal(document).contentType?.valueFor('illustration')).toBe('v-Illustrations')
+  })
+
+  it('finds a custom File type dropdown by its button text and prefers it over a select', () => {
+    document.querySelector('select[name="contentType"]')?.remove()
+    const button = document.createElement('button')
+    button.textContent = 'Illustrations'
+    element('[data-t="content-side-panel"]').prepend(button)
+    const { contentType } = locatePortal(document)
+    expect(contentType?.button).toBe(button)
+    expect(contentType?.select).toBeNull()
+    expect(contentType?.matches('illustration')).toBe(true)
+    expect(contentType?.matches('photo')).toBe(false)
+    expect(preflightPanel(document).ok).toBe(true)
+  })
+
+  it('does not mistake the category button for the File type button', () => {
+    document.querySelector('select[name="contentType"]')?.remove()
+    expect(locatePortal(document).contentType).toBeNull()
+  })
+
   it('reads the current category from the select value, not the stale selected attribute', () => {
     const { category } = locatePortal(document)
     if (!category) throw new Error('no category control')
@@ -103,6 +130,7 @@ describe('portal locators', () => {
     expect(preflightPage(document).ok).toBe(true)
     expect(preflightPanel(document).missing).toEqual([
       'sidePanel',
+      'contentType',
       'category',
       'generativeAi',
       'saveWork',

@@ -197,9 +197,13 @@ export const uploadApi = {
   cancelPortalFill: () => invoke<void>('portal_fill_cancel'),
 }
 
+/** The portal's File type of a file; empty or unknown values are read as `photo` on the Rust side. */
+export type ContentType = 'photo' | 'illustration'
+
 /** Payload of the `portal-group` event: sent at the start and the end of each group. */
 export interface PortalGroupEvent {
   category: string
+  contentType: ContentType
   /** Flat SFTP file names, as the upload page lists them. */
   files: string[]
   status: 'running' | 'done' | 'error'
@@ -208,6 +212,7 @@ export interface PortalGroupEvent {
 
 export interface PortalGroupResult {
   category: string
+  contentType: ContentType
   files: string[]
   status: 'done' | 'error'
   steps: string[]
@@ -216,6 +221,7 @@ export interface PortalGroupResult {
 
 export interface PortalFillOptions {
   category: string
+  contentType: ContentType
   generativeAi: boolean
   fictional: boolean
   save: boolean
@@ -256,6 +262,7 @@ export interface FileRow {
   title: string
   keywords: string[]
   category: string
+  contentType: ContentType
   status: string
   error: string | null
   updatedAt: string
@@ -273,10 +280,10 @@ export interface BulkResult {
 export const describeApi = {
   files: () => invoke<FileRow[]>('describe_files'),
   /** False when the file is final (submitted) or not editable. */
-  save: (filename: string, title: string, keywords: string[], category: string) =>
-    invoke<boolean>('save_metadata', { filename, title, keywords, category }),
-  bulk: (names: string[], tag: string, category: string | null, status: string | null) =>
-    invoke<BulkResult>('bulk_apply', { names, tag, category, status }),
+  save: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null = null) =>
+    invoke<boolean>('save_metadata', { filename, title, keywords, category, contentType }),
+  bulk: (names: string[], tag: string, category: string | null, contentType: ContentType | null, status: string | null) =>
+    invoke<BulkResult>('bulk_apply', { names, tag, category, contentType, status }),
   setStatus: (names: string[], status: string) => invoke<ApproveReport>('set_files_status', { names, status }),
   approve: (names: string[] | null) => invoke<ApproveReport>('approve_files', { names }),
   imageSizes: (paths: string[]) => invoke<Array<[number, number]>>('image_sizes', { paths }),

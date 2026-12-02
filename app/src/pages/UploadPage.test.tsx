@@ -102,17 +102,17 @@ describe('Upload page', () => {
     await screen.findByText('a.jpg')
     await user.click(button('Заполнить'))
     await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg'], status: 'running' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'running' } }))
     expect(await screen.findAllByRole('status', { name: 'Заполняется в портале' })).toHaveLength(1)
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg'], status: 'done' } }))
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', files: ['b.jpg'], status: 'error', error: 'нет файлов' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', error: 'нет файлов' } }))
     expect(screen.getByRole('img', { name: 'Заполнено в портале' })).toBeTruthy()
     expect(screen.getByRole('img', { name: 'Ошибка заполнения' }).getAttribute('title')).toBe('нет файлов')
     finish([
-      { category: 'People', files: ['a.jpg'], status: 'done', steps: ['категория: People'] },
-      { category: 'Animals', files: ['b.jpg'], status: 'error', steps: ['шаг'], error: 'нет файлов' },
+      { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: ['категория: People'] },
+      { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', steps: ['шаг'], error: 'нет файлов' },
     ])
-    expect(await screen.findByText('ОШИБКА (Animals): нет файлов')).toBeTruthy()
+    expect(await screen.findByText('ОШИБКА (Animals, фото): нет файлов')).toBeTruthy()
     // no step log on this page
     expect(screen.queryByText('Показать шаги')).toBeNull()
     expect(screen.queryByText('шаг')).toBeNull()
@@ -161,8 +161,8 @@ describe('Upload page', () => {
     invoke.mockImplementation(async (command: string, args?: unknown) =>
       command === 'portal_fill_uploaded'
         ? [
-            { category: 'People', files: ['a.jpg', 'b.jpg'], status: 'done', steps: ['категория: People'] },
-            { category: 'Animals', files: ['c.jpg'], status: 'error', steps: [], error: 'на текущей странице портала нет файлов: c.jpg' },
+            { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done', steps: ['категория: People'] },
+            { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', steps: [], error: 'на текущей странице портала нет файлов: c.jpg' },
           ]
         : base?.(command, args),
     )
@@ -175,7 +175,7 @@ describe('Upload page', () => {
     expect(screen.getByText(/ещё не проверена/)).toBeTruthy()
     await user.click(button('Заполнить'))
 
-    expect(await screen.findByText('ОШИБКА (Animals): на текущей странице портала нет файлов: c.jpg')).toBeTruthy()
+    expect(await screen.findByText('ОШИБКА (Animals, фото): на текущей странице портала нет файлов: c.jpg')).toBeTruthy()
     expect(screen.getAllByRole('img', { name: 'Заполнено в портале' })).toHaveLength(2)
     expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: true, fictional: false, save: true, waitMinutes: 30 })
   })
@@ -197,15 +197,15 @@ describe('Upload page', () => {
     await user.click(button('Заполнить'))
     expect((button('Заполнено 0 из 3') as HTMLButtonElement).disabled).toBe(true)
     await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg', 'b.jpg'], status: 'running' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'running' } }))
     expect(button('Заполнено 0 из 3')).toBeTruthy()
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg', 'b.jpg'], status: 'done' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done' } }))
     expect(button('Заполнено 2 из 3')).toBeTruthy()
-    act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', files: ['c.jpg'], status: 'error', error: 'нет' } }))
+    act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', error: 'нет' } }))
     expect(button('Заполнено 2 из 3')).toBeTruthy()
     finish([
-      { category: 'People', files: ['a.jpg', 'b.jpg'], status: 'done', steps: [] },
-      { category: 'Animals', files: ['c.jpg'], status: 'error', steps: [], error: 'нет' },
+      { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done', steps: [] },
+      { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', steps: [], error: 'нет' },
     ])
     // the final value stays after the run, and the button works again
     expect(await screen.findByRole('button', { name: 'Заполнено 2 из 3' })).toBeTruthy()
@@ -220,7 +220,7 @@ describe('Upload page', () => {
       if (command === 'upload_queue') {
         return Promise.resolve(names.map((name) => ({ path: `/r/${name}`, filename: name, status: 'uploaded', size: 2048, error: null })))
       }
-      if (command === 'portal_fill_uploaded') return Promise.resolve([{ category: 'People', files: ['a.jpg'], status: 'done', steps: [] }])
+      if (command === 'portal_fill_uploaded') return Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: [] }])
       return base?.(command, args)
     })
     const user = userEvent.setup()
