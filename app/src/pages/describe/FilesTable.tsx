@@ -34,9 +34,20 @@ const COLUMN_CLASSES: Partial<Record<SortField, string>> = {
   status: 'w-[150px]',
 }
 
-/** An interactive cell: its clicks, double clicks and right clicks must not reach the row. */
 const stop = (event: { stopPropagation: () => void }) => event.stopPropagation()
+/** The row checkbox: its clicks, double clicks and right clicks must not reach the row. */
 const ISOLATED = { onClick: stop, onDoubleClick: stop, onContextMenu: stop }
+/**
+ * An editable or interactive cell: a plain click bubbles up and selects the row, but a modifier click, a double click (it edits, it must not
+ * open the image) and a right click (the native menu for copy and paste) stay in the cell.
+ */
+const CELL = {
+  onClick: (event: { stopPropagation: () => void; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) event.stopPropagation() // modifiers never mark from a cell
+  },
+  onDoubleClick: stop,
+  onContextMenu: stop,
+}
 
 interface Props {
   rows: FileRow[]
@@ -123,7 +134,7 @@ export function FilesTable(props: Props) {
                   </span>
                 </div>
               </td>
-              <td className="px-1" {...ISOLATED}>
+              <td className="px-1" {...CELL}>
                 <EditableCell
                   value={row.title}
                   placeholder="Нет заголовка"
@@ -131,7 +142,7 @@ export function FilesTable(props: Props) {
                   onCommit={(title) => props.onSave(row.filename, title.trim(), row.keywords, row.category)}
                 />
               </td>
-              <td className="px-1" {...ISOLATED}>
+              <td className="px-1" {...CELL}>
                 <EditableCell
                   value={row.keywords.join(', ')}
                   placeholder="Нет ключевых слов"
@@ -139,7 +150,7 @@ export function FilesTable(props: Props) {
                   onCommit={(text) => props.onSave(row.filename, row.title, parseKeywords(text), row.category)}
                 />
               </td>
-              <td className="px-1" {...ISOLATED}>
+              <td className="px-1" {...CELL}>
                 <select
                   value={row.category}
                   aria-label="Категория"
@@ -156,7 +167,7 @@ export function FilesTable(props: Props) {
                   ))}
                 </select>
               </td>
-              <td className="px-1" {...ISOLATED}>
+              <td className="px-1" {...CELL}>
                 <select
                   value={row.contentType}
                   aria-label="Тип файла"
@@ -172,8 +183,10 @@ export function FilesTable(props: Props) {
               </td>
               <td className="px-2 text-ink-muted @max-[1000px]:hidden">{resolutionText(dims[row.path])}</td>
               <td className="px-2 text-ink-muted @max-[1000px]:hidden">{formatSize(row.size)}</td>
-              <td className="px-1" {...ISOLATED}>
-                <StatusMenu status={row.status} onPick={(status) => props.onStatus(row.filename, status)} />
+              <td className="px-1" {...CELL}>
+                <span className="inline-block" {...ISOLATED}>
+                  <StatusMenu status={row.status} onPick={(status) => props.onStatus(row.filename, status)} />
+                </span>
               </td>
             </tr>
           ))}
