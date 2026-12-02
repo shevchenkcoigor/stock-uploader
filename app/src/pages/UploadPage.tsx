@@ -6,6 +6,7 @@ import { Thumb } from '../components/Thumb'
 import {
   filesApi,
   uploadApi,
+  type PortalGroupResult,
   type PrepareProgress,
   type QueueFile,
   type UploadProgress,
@@ -64,6 +65,10 @@ export function UploadPage({ active }: PageProps) {
   const [doneCount, setDoneCount] = useState(0)
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
   const [page, setPage] = useState(0)
+  const [fill, setFill] = useState({ generativeAi: true, fictional: true, save: false })
+  const [filling, setFilling] = useState(false)
+  const [fillSteps, setFillSteps] = useState<string[]>([])
+  const [fillResult, setFillResult] = useState<PortalGroupResult[] | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
 
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
@@ -83,6 +88,11 @@ export function UploadPage({ active }: PageProps) {
   useEffect(() => {
     if (active && !running) loadQueue()
   }, [active, running, loadQueue])
+  useEffect(() => {
+    const unlisten = listen<string[]>('portal-progress', ({ payload }) => setFillSteps(payload))
+    return () => void unlisten.then((stop) => stop())
+  }, [])
+
   // the queue follows every finished file of a run
   useEffect(loadQueue, [loadQueue, doneCount])
 
@@ -141,6 +151,20 @@ export function UploadPage({ active }: PageProps) {
       setRunning(false)
       setCurrent(null)
       window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
+    }
+  }
+
+  // the portal window does the work; this only asks for it and shows what came back
+  const fillPortal = async () => {
+    setFilling(true)
+    setFillResult(null)
+    setFillSteps([])
+    try {
+      setFillResult(await uploadApi.fillPortalUploaded({ ...fill, fictional: fill.generativeAi && fill.fictional }))
+    } catch (reason) {
+      setFillResult([{ category: '', files: [], status: 'error', steps: [], error: String(reason) }])
+    } finally {
+      setFilling(false)
     }
   }
 
@@ -204,6 +228,9 @@ export function UploadPage({ active }: PageProps) {
           >
             Загрузить
           </button>
+          <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
+            Открыть портал
+          </button>
           <button
             type="button"
             className={secondary}
@@ -214,6 +241,46 @@ export function UploadPage({ active }: PageProps) {
             Отметить отправленным
           </button>
         </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-medium">Категории в портале</span>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={fill.generativeAi} onChange={(event) => setFill({ ...fill, generativeAi: event.target.checked })} />
+            Generative AI
+          </label>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
+            Люди и объекты вымышлены
+          </label>
+          <label
+            className="flex items-center gap-1"
+            title="Нажатие Save work ещё не проверено на настоящем портале"
+          >
+            <input type="checkbox" checked={fill.save} onChange={(event) => setFill({ ...fill, save: event.target.checked })} />
+            Сохранять (Save work) после каждой группы
+          </label>
+          {fill.save && <span className="text-xs text-ink-muted">Save work ещё не проверена на настоящем портале</span>}
+          <button type="button" className={secondary} disabled={filling} title="Заполнит в открытом портале все загруженные файлы по их категориям, без отправки на проверку" onClick={() => void fillPortal()}>
+            {filling ? 'Заполняю…' : 'Заполнить'}
+          </button>
+        </div>
+        {filling && fillSteps.length > 0 && (
+          <p aria-live="polite" className="select-text break-words text-xs text-ink-muted">
+            {fillSteps.join(' · ')}
+          </p>
+        )}
+        {!filling && fillResult && (
+          <ul aria-live="polite" className="flex flex-col gap-1 text-xs">
+            {fillResult.length === 0 && <li className="text-ink-muted">нет загруженных файлов</li>}
+            {fillResult.map((group, index) => (
+              <li key={`${group.category}-${index}`} className={`select-text break-words ${group.status === 'error' ? 'text-danger' : 'text-ink-muted'}`}>
+                {group.category ? `${group.category} (файлов: ${group.files.length}): ` : ''}
+                {group.status === 'error' ? `ОШИБКА: ${group.error ?? ''} ` : ''}
+                {group.steps.join(' · ')}
+              </li>
+            ))}
+          </ul>
+        )}
 
         <div className="flex items-center gap-3">
           <div className="flex-1">

@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import FIXTURE from './__fixtures__/uploads-page.html?raw'
+import { fillSelected, type FillOptions, type Timing } from './fill'
+import { selectFiles } from './select'
+
+const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5 }
+const IDS = ['1000000001', '1000000002']
+let names: Record<string, string> = {}
+
+const grid = () => document.querySelector<HTMLElement>('[data-t="assets-content-grid"]') as HTMLElement
+const tileEls = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+const selection = () => tileEls().map((item) => item.getAttribute('aria-selected') === 'true')
+const idOf = (item: Element) => /_F_(\d+)_/.exec(item.querySelector('img')?.getAttribute('src') ?? '')?.[1] ?? ''
+
+interface Behaviour {
+  /** A click replaces the selection (plain click) or toggles one tile (ctrl-click like). */
+  mode: 'replace' | 'toggle'
+  /** The grid is rebuilt after each click, dropping the old elements. */
+  rerender?: boolean
+  /** The footer follows the selection after this many ms. */
+  footerDelayMs?: number
+}
+
+/** Imitates the portal: tiles react to clicks, the footer lists the names of the selected files only. */
+function wirePortal({ mode, rerender = false, footerDelayMs = 0 }: Behaviour): void {
+  const html = grid().innerHTML
+  const footer = () => document.querySelector<HTMLElement>('[data-t="asset-sidebar-footer-file-ids"]')
+  const refreshFooter = () => {
+    const chosen = tileEls().filter((item) => item.getAttribute('aria-selected') === 'true').map(idOf)
+    const box = footer() as HTMLElement | null
+    if (!box) return
+    box.innerHTML = chosen.length
+      ? `File ID(s): ${chosen.join(', ')}<span> - </span>Original name(s): ${chosen.map((id) => names[id]).join(', ')}`
+      : ''
+  }
+  grid().addEventListener('click', (event) => {
+    const clicked = (event.target as Element).closest('[role="option"]')
+    if (!clicked) return
+    const id = idOf(clicked)
+    const was = new Set(tileEls().filter((item) => item.getAttribute('aria-selected') === 'true').map(idOf))
+    const next = mode === 'replace' ? new Set(was.size === 1 && was.has(id) ? [] : [id]) : new Set(was)
+    if (mode === 'toggle') {
+      if (was.has(id)) next.delete(id)
+      else next.add(id)
+    }
+    if (rerender) grid().innerHTML = html
+    tileEls().forEach((item) => item.setAttribute('aria-selected', String(next.has(idOf(item)))))
+    const box = footer()
+    if (box) box.innerHTML = ''
+    setTimeout(refreshFooter, footerDelayMs)
+  })
+  tileEls().forEach((item) => item.setAttribute('aria-selected', 'false'))
+  refreshFooter()
+}
+
+const cases: Behaviour[] = [
+  { mode: 'toggle' },
+  { mode: 'replace' },
+  { mode: 'toggle', rerender: true, footerDelayMs: 15 },
+  { mode: 'replace', rerender: true, footerDelayMs: 15 },
+]
+
+describe('selectFiles', () => {
+  beforeEach(() => {
+    document.body.innerHTML = FIXTURE
+    names = { [IDS[0]]: 'sample_one.jpeg', [IDS[1]]: 'my photo (2).jpeg' }
+  })
+
+  for (const behaviour of cases) {
+    describe(JSON.stringify(behaviour), () => {
+      beforeEach(() => wirePortal(behaviour))
+
+      it('finds names (with spaces) through the footer and selects exactly those files', async () => {
+        await selectFiles(document, ['my photo (2).jpeg'], [], FAST)
+        expect(selection()).toEqual([false, true])
+        const both = selectFiles(document, ['sample_one.jpeg', 'my photo (2).jpeg'], [], FAST)
+        if (behaviour.mode === 'replace') {
+          // a plain click cannot select two files: it fails readably instead of filling the wrong ones
+          await expect(both).rejects.toThrow(/не совпал/)
+          return
+        }
+        await both
+        expect(selection()).toEqual([true, true])
+        await selectFiles(document, ['sample_one.jpeg'], [], FAST)
+        expect(selection()).toEqual([true, false])
+      })
+
+      it('names the files missing from the page and says only that page is searched', async () => {
+        await expect(selectFiles(document, ['my photo (2).jpeg', 'gone.jpeg'], [], FAST)).rejects.toThrow(
+          /только на ней.*gone\.jpeg/,
+        )
+      })
+
+      it('rejects a name shown by two tiles', async () => {
+        names[IDS[1]] = 'sample_one.jpeg'
+        await expect(selectFiles(document, ['sample_one.jpeg', 'x.jpeg'], [], FAST)).rejects.toThrow(/нет файлов/)
+        await expect(selectFiles(document, ['sample_one.jpeg'], [], FAST)).resolves.toBeUndefined()
+      })
+
+      it('reports a step per probe and per click', async () => {
+        const steps: string[] = []
+        await selectFiles(document, ['my photo (2).jpeg'], steps, FAST)
+        expect(steps.filter((step) => step.startsWith('проверен файл'))).toHaveLength(2)
+        expect(steps.at(-1)).toBe('выбрано файлов: 1')
+      })
+
+      it('never clicks Submit or Delete', async () => {
+        let clicks = 0
+        for (const sel of ['[data-t="submit-moderation-button"]', '[data-t="delete-selected"]']) {
+          document.querySelector(sel)?.addEventListener('click', () => clicks++)
+        }
+        await selectFiles(document, ['my photo (2).jpeg'], [], FAST)
+        expect(clicks).toBe(0)
+      })
+
+      it('is used by fillSelected only when files are given', async () => {
+        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false }
+        const select = document.querySelector<HTMLSelectElement>('select[name="category"]')
+        select?.addEventListener('change', () => {
+          const button = document.querySelector('button[data-t="content-tagger-category-select"]')
+          if (button) button.textContent = select.selectedOptions[0]?.text ?? ''
+        })
+        await fillSelected(document, { ...options, files: ['my photo (2).jpeg'] }, [], FAST)
+        expect(selection()).toEqual([false, true])
+      })
+    })
+  }
+
+  it('fails when clicks do not change the selection', async () => {
+    await expect(selectFiles(document, ['my photo (2).jpeg'], [], FAST)).rejects.toThrow(/переключить/)
+  })
+
+  it('fails when the footer never shows the file', async () => {
+    wirePortal({ mode: 'toggle' })
+    document.querySelector('[data-t="asset-sidebar-footer-file-ids"]')?.remove()
+    await expect(selectFiles(document, ['my photo (2).jpeg'], [], FAST)).rejects.toThrow(/панель портала/)
+  })
+})

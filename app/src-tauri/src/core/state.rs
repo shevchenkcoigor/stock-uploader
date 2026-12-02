@@ -664,6 +664,13 @@ pub fn pending_files(conn: &Connection) -> AppResult<Vec<UploadFile>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// `(flat file name, category code)` of every uploaded file, in scan order.
+pub fn uploaded_categories(conn: &Connection) -> AppResult<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT filename, category FROM files WHERE status = ? ORDER BY id")?;
+    let rows = stmt.query_map(params![UPLOADED], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub fn mark_uploaded(conn: &Connection, path: &Path) -> AppResult<()> {
     conn.execute(
         "UPDATE files SET status = ?, error = NULL, updated_at = ? WHERE path = ?",

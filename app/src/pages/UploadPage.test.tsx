@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { HostKeyPrompt, PrepareReport, QueueFile, SubmittedReport, UploadReport } from '../lib/api'
@@ -81,13 +81,75 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Upload page', () => {
+  test('shows the portal steps live while filling, and disables fictional without generative AI', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    let finish: (value: unknown) => void = () => undefined
+    invoke.mockImplementation((command: string, args?: unknown) =>
+      command === 'portal_fill_uploaded' ? new Promise((resolve) => (finish = resolve)) : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(screen.getByLabelText('Generative AI'))
+    expect((screen.getByLabelText('Люди и объекты вымышлены') as HTMLInputElement).disabled).toBe(true)
+    await user.click(screen.getByLabelText('Generative AI'))
+    await user.click(button('Заполнить'))
+    await waitFor(() => expect(listeners.has('portal-progress')).toBe(true))
+    act(() => listeners.get('portal-progress')?.({ payload: ['категория: People', 'AI: отмечено'] }))
+    expect(await screen.findByText('категория: People · AI: отмечено')).toBeTruthy()
+    finish([{ category: 'People', files: ['a.jpg'], status: 'done', steps: ['готово'] }])
+    expect(await screen.findByText(/People \(файлов: 1\):/)).toBeTruthy()
+  })
+
+  test('sends fictional false when generative AI is off', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'portal_fill_uploaded' ? [] : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(screen.getByLabelText('Generative AI'))
+    await user.click(button('Заполнить'))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: false, fictional: false, save: false }))
+    expect(await screen.findByText('нет загруженных файлов')).toBeTruthy()
+  })
+
+  test('fills the uploaded files by their own categories and shows a result per group', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'portal_fill_uploaded'
+        ? [
+            { category: 'People', files: ['a.jpg', 'b.jpg'], status: 'done', steps: ['категория: People'] },
+            { category: 'Animals', files: ['c.jpg'], status: 'error', steps: [], error: 'на текущей странице портала нет файлов: c.jpg' },
+          ]
+        : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(screen.getByLabelText('Люди и объекты вымышлены'))
+    expect(screen.queryByText(/ещё не проверена/)).toBeNull()
+    await user.click(screen.getByLabelText('Сохранять (Save work) после каждой группы'))
+    expect(screen.getByText(/ещё не проверена/)).toBeTruthy()
+    await user.click(button('Заполнить'))
+
+    expect(await screen.findByText(/People \(файлов: 2\):/)).toBeTruthy()
+    expect(screen.getByText(/ОШИБКА: на текущей странице портала нет файлов: c\.jpg/)).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: true, fictional: false, save: true })
+  })
+
   test('shows every file and offers only the upload', async () => {
     fakeBackend()
     renderPage()
 
     expect(await screen.findByText('a.jpg')).toBeTruthy()
     expect(screen.getByText('b.jpg')).toBeTruthy()
-    expect(screen.queryByRole('combobox')).toBeNull()
+    // there is no batch select
+    expect(screen.queryAllByRole('combobox')).toEqual([])
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 2. Уже на SFTP, не загружаются повторно: 0')
     expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
     expect((button('Отметить отправленным') as HTMLButtonElement).disabled).toBe(true)
