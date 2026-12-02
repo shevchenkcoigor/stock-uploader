@@ -20,6 +20,7 @@ const file = (name: string, patch: Partial<FileRow> = {}): FileRow => ({
   title: '',
   keywords: [],
   category: '',
+  contentType: 'photo',
   status: 'needs_metadata',
   error: null,
   updatedAt: '',
@@ -123,4 +124,9 @@ describe('caption helpers', () => {
     expect(captionSummary({ ...base, stopped: true })).toMatch(/отменено$/)
     expect(captionSummary({ ...base, total: 0 })).toMatch(/^Нечего подписывать/)
   })
+})
+
+test('sorts by file type, photos before illustrations', () => {
+  const rows = [file('b.jpg', { contentType: 'illustration' }), file('a.jpg', { contentType: 'photo' })]
+  expect(sortRows(rows, 'contentType', false).map((row) => row.filename)).toEqual(['a.jpg', 'b.jpg'])
 })

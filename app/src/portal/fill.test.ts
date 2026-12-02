@@ -7,7 +7,7 @@ import { createPortal, install, PORTAL_VERSION, type StockPortal } from './injec
 import type { CancelFlag } from './wait'
 
 const FAST: Timing = { settleMs: 60, fictionalMs: 120, pollMs: 5, stableMs: 30, panelMs: 400 }
-const OPTIONS: FillOptions = { category: 'People', generativeAi: true, fictional: true, save: false, jobId: 'job-1' }
+const OPTIONS: FillOptions = { category: 'People', contentType: 'photo', generativeAi: true, fictional: true, save: false, jobId: 'job-1' }
 
 function el<T extends Element>(selector: string): T {
   const found = document.querySelector<T>(selector)
@@ -55,7 +55,52 @@ describe('fillSelected', () => {
     expect(button().textContent).toBe('People')
     expect(ai().checked && fictional().checked).toBe(true)
     expect(saved).toBe(0)
-    expect(steps[0]).toBe('категория: People')
+    expect(steps[0]).toBe('тип файла: Photos')
+    expect(steps[1]).toBe('категория: People')
+  })
+
+  const contentType = () => el<HTMLSelectElement>('select[name="contentType"]')
+
+  it('sets the File type before the category', async () => {
+    const order: string[] = []
+    contentType().addEventListener('change', () => order.push('type'))
+    select().addEventListener('change', () => order.push('category'))
+    const steps = await fill({ ...OPTIONS, contentType: 'illustration' })
+    expect(contentType().value).toBe('2')
+    expect(order).toEqual(['type', 'category'])
+    expect(steps[0]).toBe('тип файла: Illustrations')
+  })
+
+  it('fails with expected vs actual when the portal does not keep the File type', async () => {
+    contentType().addEventListener('change', () => setTimeout(() => (contentType().value = '1'), 0))
+    await expect(fill({ ...OPTIONS, contentType: 'illustration' })).rejects.toThrow(/ожидалось: тип файла «Illustrations».*в портале: тип файла «Photos»/)
+  })
+
+  it('refills and reports the type when the portal changes it after the fill', async () => {
+    let reverted = false
+    select().addEventListener('change', () => {
+      if (!reverted) {
+        reverted = true
+        setTimeout(() => (contentType().value = '1'), 10)
+      }
+    })
+    const steps = await fill({ ...OPTIONS, contentType: 'illustration' })
+    expect(contentType().value).toBe('2')
+    expect(steps.some((step) => /проверка не прошла.*Photos/.test(step))).toBe(true)
+  })
+
+  it('reports expected vs actual, not a crash, when the type select vanishes after Save work', async () => {
+    save().disabled = false
+    save().addEventListener('click', () => {
+      contentType().remove()
+      save().disabled = true
+    })
+    await expect(fill({ ...OPTIONS, save: true })).rejects.toThrow(/после Save work.*ожидалось: тип файла «Photos».*в портале: тип файла «»/)
+  })
+
+  it('fails when the portal has no option for the type', async () => {
+    contentType().querySelector('option[value="2"]')?.remove()
+    await expect(fill({ ...OPTIONS, contentType: 'illustration' })).rejects.toThrow(/нет в списке/)
   })
 
   it('does not click an already checked generative AI box', async () => {
@@ -97,7 +142,7 @@ describe('fillSelected', () => {
       list.remove()
     })
     const steps = await fill()
-    expect(steps[0]).toMatch(/через список/)
+    expect(steps.some((step) => /через список/.test(step))).toBe(true)
     expect(select().value).toBe('10683')
     expect(button().textContent).toBe('People')
   })
@@ -173,7 +218,7 @@ describe('fillSelected', () => {
         button().textContent = 'The Environment'
       }, 5)
     })
-    await expect(fill()).rejects.toThrow(/портал не принял значения\. ожидалось: категория «People».*в портале: категория «The Environment»/)
+    await expect(fill()).rejects.toThrow(/портал не принял значения\. ожидалось: .*категория «People».*в портале: .*категория «The Environment»/)
   })
 
   it('after Save work the selection collapsing to a subset is fine while the values are right', async () => {

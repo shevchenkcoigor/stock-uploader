@@ -43,8 +43,12 @@ pub async fn save_metadata(
     title: String,
     keywords: Vec<String>,
     category: String,
+    content_type: Option<String>,
 ) -> AppResult<bool> {
-    mutate(move |conn| state::update_metadata(conn, &filename, title.trim(), &keywords, &category)).await
+    mutate(move |conn| {
+        state::update_metadata(conn, &filename, title.trim(), &keywords, &category, content_type.as_deref())
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -54,17 +58,20 @@ pub struct BulkResult {
     moved: Option<usize>,
 }
 
-/// A keyword and/or category for several files, and/or a new status; empty parts change nothing.
+/// A keyword, category and/or File type for several files, and/or a new status; empty parts change nothing.
 #[tauri::command]
 pub async fn bulk_apply(
     names: Vec<String>,
     tag: String,
     category: Option<String>,
+    content_type: Option<String>,
     status: Option<String>,
 ) -> AppResult<BulkResult> {
     mutate(move |conn| {
-        let wants_edit = !tag.trim().is_empty() || category.is_some();
-        let edited = wants_edit.then(|| state::bulk_edit(conn, &names, &tag, category.as_deref())).transpose()?;
+        let wants_edit = !tag.trim().is_empty() || category.is_some() || content_type.is_some();
+        let edited = wants_edit
+            .then(|| state::bulk_edit(conn, &names, &tag, category.as_deref(), content_type.as_deref()))
+            .transpose()?;
         let moved = status.as_deref().map(|target| describe::set_status(conn, &names, target)).transpose()?;
         Ok(BulkResult { edited, moved: moved.as_ref().map(|report| report.count) })
     })

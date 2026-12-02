@@ -66,17 +66,17 @@ mod tests {
     #[test]
     fn an_edit_makes_a_new_file_pending_only_with_title_and_keywords() {
         let conn = db_with(&[("a.jpg", "needs_metadata", "", &[])]);
-        assert!(state::update_metadata(&conn, "a.jpg", "Fox", &[], "").unwrap());
+        assert!(state::update_metadata(&conn, "a.jpg", "Fox", &[], "", None).unwrap());
         assert_eq!(status_of(&conn, "a.jpg"), "needs_metadata");
-        state::update_metadata(&conn, "a.jpg", "Fox", &names(&["fox"]), "1").unwrap();
+        state::update_metadata(&conn, "a.jpg", "Fox", &names(&["fox"]), "1", None).unwrap();
         assert_eq!(status_of(&conn, "a.jpg"), "pending");
     }
 
     #[test]
     fn submitted_and_invalid_files_are_not_edited() {
         let conn = db_with(&[("s.jpg", "submitted", "T", &["k"]), ("i.jpg", "invalid", "", &[])]);
-        assert!(!state::update_metadata(&conn, "s.jpg", "New", &names(&["k"]), "").unwrap());
-        assert!(!state::update_metadata(&conn, "i.jpg", "New", &names(&["k"]), "").unwrap());
+        assert!(!state::update_metadata(&conn, "s.jpg", "New", &names(&["k"]), "", None).unwrap());
+        assert!(!state::update_metadata(&conn, "i.jpg", "New", &names(&["k"]), "", None).unwrap());
     }
 
     #[test]
@@ -86,13 +86,34 @@ mod tests {
             ("b.jpg", "pending", "T", &["tag"]),
             ("c.jpg", "submitted", "T", &["x"]),
         ]);
-        let touched = state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg", "c.jpg"]), "tag", Some("7")).unwrap();
+        let touched = state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg", "c.jpg"]), "tag", Some("7"), None).unwrap();
         assert_eq!(touched, 2);
         let rows = state::files_to_describe(&conn).unwrap();
         assert_eq!(rows[0].keywords, names(&["fox", "tag"]));
         assert_eq!(rows[1].keywords, names(&["tag"]));
         assert!(rows.iter().all(|row| row.category == "7"));
-        assert_eq!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None).unwrap(), 0);
+        assert_eq!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, None).unwrap(), 0);
+    }
+
+    #[test]
+    fn content_type_defaults_to_photo_and_is_edited_singly_and_in_bulk() {
+        let conn = db_with(&[("a.jpg", "pending", "T", &["k"]), ("b.jpg", "pending", "T", &["k"])]);
+        conn.execute("UPDATE files SET content_type = '' WHERE filename = 'a.jpg'", []).unwrap();
+        let kinds = |conn: &Connection| -> Vec<String> {
+            state::files_to_describe(conn).unwrap().into_iter().map(|row| row.content_type).collect()
+        };
+        assert_eq!(kinds(&conn), ["photo", "photo"]);
+        assert!(state::update_metadata(&conn, "a.jpg", "T", &names(&["k"]), "", Some("illustration")).unwrap());
+        assert_eq!(kinds(&conn), ["illustration", "photo"]);
+        // None leaves the type alone
+        state::update_metadata(&conn, "a.jpg", "T2", &names(&["k"]), "", None).unwrap();
+        assert_eq!(kinds(&conn), ["illustration", "photo"]);
+        let touched = state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg"]), "", None, Some("illustration")).unwrap();
+        assert_eq!(touched, 2);
+        assert_eq!(kinds(&conn), ["illustration", "illustration"]);
+        assert!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, Some("video")).is_err());
+        assert!(state::update_metadata(&conn, "a.jpg", "T", &names(&["k"]), "", Some("")).is_err());
+        assert_eq!(kinds(&conn), ["illustration", "illustration"]);
     }
 
     #[test]

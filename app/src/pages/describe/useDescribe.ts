@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { describeApi, prefsApi, type FileRow } from '../../lib/api'
+import { describeApi, prefsApi, type ContentType, type FileRow } from '../../lib/api'
 import {
   FILTER_ALL,
   filterRows,
@@ -146,9 +146,9 @@ export function useDescribe(active: boolean) {
     }
   }
 
-  const save = (filename: string, title: string, keywords: string[], category: string) =>
+  const save = (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null = null) =>
     report(async () => {
-      const saved = await describeApi.save(filename, title, keywords, category)
+      const saved = await describeApi.save(filename, title, keywords, category, contentType)
       if (!saved) throw new Error('файл уже отправлен или не подлежит описанию, его не правят')
       return `Сохранено: ${filename}`
     }, `не удалось сохранить ${filename}`)
@@ -162,9 +162,9 @@ export function useDescribe(active: boolean) {
   const approve = (files: string[] | null) =>
     report(async () => `Одобрено: ${(await describeApi.approve(files)).count}`, 'не удалось одобрить')
 
-  const bulk = (tag: string, category: string | null, status: string | null) =>
+  const bulk = (tag: string, category: string | null, contentType: ContentType | null, status: string | null) =>
     report(async () => {
-      const result = await describeApi.bulk(markedNames, tag, category, status)
+      const result = await describeApi.bulk(markedNames, tag, category, contentType, status)
       const parts = []
       if (result.edited !== null) parts.push(`Изменено файлов: ${result.edited} из ${markedNames.length}`)
       if (result.moved !== null && status) parts.push(movedText(result.moved, markedNames, status, rows))

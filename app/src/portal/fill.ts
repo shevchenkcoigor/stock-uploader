@@ -3,10 +3,20 @@
 // from here (locate.ts hands out no handle to them).
 import { selectFiles, type ModifierMemory, type NameCache } from './select'
 import { sleep, throwIfCancelled, waitFor, type CancelFlag } from './wait'
-import { footerFileIds, locatePortal, preflightPanel, preflightPage, type CategoryControl } from './locate'
+import {
+  footerFileIds,
+  locatePortal,
+  preflightPanel,
+  preflightPage,
+  type CategoryControl,
+  type ContentType,
+  type ContentTypeControl,
+} from './locate'
 
 export interface FillOptions {
   readonly category: string
+  /** The portal's File type; set before the category, as the category list may depend on it. */
+  readonly contentType: ContentType
   readonly generativeAi: boolean
   readonly fictional: boolean
   readonly save: boolean
@@ -40,6 +50,12 @@ function selectCategory(doc: Document): CategoryControl {
   return category
 }
 
+function selectContentType(doc: Document): ContentTypeControl {
+  const control = locatePortal(doc).contentType
+  if (!control) throw new Error('нет выбора типа файла')
+  return control
+}
+
 const label = (control: CategoryControl): string => control.button.textContent?.trim() ?? ''
 
 function setSelectValue(select: HTMLSelectElement, value: string): void {
@@ -67,12 +83,29 @@ async function chooseByButton(doc: Document, control: CategoryControl, name: str
   option.click()
 }
 
+async function setContentType(doc: Document, type: ContentType, timing: Timing, steps: string[]): Promise<void> {
+  throwIfCancelled(timing.cancel)
+  const control = selectContentType(doc)
+  const value = control.valueFor(type)
+  if (value === null) throw new Error(`типа файла «${type}» нет в списке портала`)
+  if (control.select.value !== value) setSelectValue(control.select, value)
+  const taken = () => locatePortal(doc).contentType?.select.value === value
+  if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
+    throw new Error(`тип файла не установился: в портале «${locatePortal(doc).contentType?.currentLabel() ?? 'нет выбора'}»`)
+  }
+  steps.push(`тип файла: ${control.currentLabel()}`)
+}
+
 async function setCategory(doc: Document, name: string, timing: Timing, steps: string[]): Promise<void> {
   throwIfCancelled(timing.cancel)
-  const control = selectCategory(doc)
-  const value = control.valueFor(name)
+  // after a type change the portal may still be reloading the category list
+  const value = await waitFor(() => locatePortal(doc).category?.valueFor(name), timing.settleMs, timing.pollMs, timing.cancel)
   if (value === null) throw new Error(`категории «${name}» нет в списке портала`)
-  const taken = () => categoryTaken(selectCategory(doc), name, value)
+  const control = selectCategory(doc)
+  const taken = () => {
+    const now = locatePortal(doc).category
+    return now !== null && categoryTaken(now, name, value)
+  }
   setSelectValue(control.select, value)
   if (!(await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel))) {
     steps.push('select не принял значение, выбираю через список')
@@ -107,6 +140,8 @@ async function setChecked(
 }
 
 interface PanelState {
+  readonly contentTypeValue: string
+  readonly contentTypeLabel: string
   readonly categoryValue: string
   readonly categoryLabel: string
   readonly ai: boolean | null
@@ -118,6 +153,8 @@ interface PanelState {
 function panelState(doc: Document): PanelState {
   const found = locatePortal(doc)
   return {
+    contentTypeValue: found.contentType?.select.value ?? '',
+    contentTypeLabel: found.contentType?.currentLabel() ?? '',
     categoryValue: found.category?.select.value ?? '',
     categoryLabel: found.category ? label(found.category) : '',
     ai: found.generativeAi?.checked ?? null,
@@ -173,21 +210,28 @@ async function waitSettled(doc: Document, wantedIds: readonly string[] | null, t
   }
 }
 
-function describeState(category: string, ai: boolean, fictional: boolean): string {
-  return `категория «${category}», AI ${ai ? 'да' : 'нет'}, fictional ${fictional ? 'да' : 'нет'}`
+const CONTENT_TYPE_NAME: Readonly<Record<ContentType, string>> = { photo: 'Photos', illustration: 'Illustrations' }
+
+function describeState(type: string, category: string, ai: boolean, fictional: boolean): string {
+  return `тип файла «${type}», категория «${category}», AI ${ai ? 'да' : 'нет'}, fictional ${fictional ? 'да' : 'нет'}`
 }
 
 /** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
 function mismatch(doc: Document, options: FillOptions, categoryValue: string): string | null {
   const state = panelState(doc)
   const fictional = options.generativeAi && options.fictional
+  const typeValue = locatePortal(doc).contentType?.valueFor(options.contentType) ?? null
+  const typeText = CONTENT_TYPE_NAME[options.contentType]
   const same =
+    typeValue !== null &&
+    state.contentTypeValue === typeValue &&
     state.categoryValue === categoryValue &&
     state.categoryLabel === options.category &&
     (state.ai ?? false) === options.generativeAi &&
     (state.fictional ?? false) === fictional
   if (same) return null
-  return `ожидалось: ${describeState(options.category, options.generativeAi, fictional)}; в портале: ${describeState(
+  return `ожидалось: ${describeState(typeText, options.category, options.generativeAi, fictional)}; в портале: ${describeState(
+    state.contentTypeLabel,
     state.categoryLabel,
     state.ai ?? false,
     state.fictional ?? false,
@@ -195,6 +239,7 @@ function mismatch(doc: Document, options: FillOptions, categoryValue: string): s
 }
 
 async function apply(doc: Document, options: FillOptions, timing: Timing, steps: string[]): Promise<void> {
+  await setContentType(doc, options.contentType, timing, steps)
   await setCategory(doc, options.category, timing, steps)
   await setChecked(() => locatePortal(doc).generativeAi, options.generativeAi, 'Created using generative AI', timing, steps)
   if (options.generativeAi && options.fictional) {

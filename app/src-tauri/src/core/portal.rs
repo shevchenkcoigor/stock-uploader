@@ -14,6 +14,8 @@ use crate::error::AppResult;
 #[serde(rename_all = "camelCase")]
 pub struct FillOptions<'a> {
     pub category: &'a str,
+    /// The portal's File type: `photo` or `illustration`; sent as `contentType`.
+    pub content_type: &'a str,
     pub generative_ai: bool,
     pub fictional: bool,
     pub save: bool,
@@ -24,39 +26,51 @@ pub struct FillOptions<'a> {
     pub files: Option<&'a [String]>,
 }
 
-/// The files of one category to fill in together, or the files that cannot be sent.
+/// The files of one category and File type to fill in together, or the files that cannot be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryGroup {
     /// The portal's category label; empty for the files that have no (known) category.
     pub category: String,
+    /// `photo` or `illustration`.
+    pub content_type: String,
     pub files: Vec<String>,
 }
 
-/// Groups `(flat file name, stored category code)` pairs by the portal's category label, in order of first
-/// appearance. Files without a known category go last in one group with an empty label.
-pub fn group_by_category<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<CategoryGroup> {
+/// Groups `(flat file name, stored category code, File type)` triples by the portal's category label and type,
+/// in order of first appearance. Files without a known category go last in one group with an empty label
+/// (their type is the default).
+pub fn group_by_category<'a>(files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Vec<CategoryGroup> {
     let mut groups: Vec<CategoryGroup> = Vec::new();
     let mut missing = Vec::new();
-    for (name, code) in files {
+    for (name, code, content_type) in files {
         let Some(label) = categories::category_name(code) else {
             missing.push(name.to_string());
             continue;
         };
-        match groups.iter_mut().find(|group| group.category == label) {
+        let content_type = state::effective_content_type(content_type);
+        match groups.iter_mut().find(|group| group.category == label && group.content_type == content_type) {
             Some(group) => group.files.push(name.to_string()),
-            None => groups.push(CategoryGroup { category: label.to_string(), files: vec![name.to_string()] }),
+            None => groups.push(CategoryGroup {
+                category: label.to_string(),
+                content_type: content_type.to_string(),
+                files: vec![name.to_string()],
+            }),
         }
     }
     if !missing.is_empty() {
-        groups.push(CategoryGroup { category: String::new(), files: missing });
+        groups.push(CategoryGroup {
+            category: String::new(),
+            content_type: state::DEFAULT_CONTENT_TYPE.to_string(),
+            files: missing,
+        });
     }
     groups
 }
 
-/// Groups the files with status `uploaded` by category; reads only.
+/// Groups the files with status `uploaded` by category and File type; reads only.
 pub fn uploaded_groups(conn: &Connection) -> AppResult<Vec<CategoryGroup>> {
     let rows = state::uploaded_categories(conn)?;
-    Ok(group_by_category(rows.iter().map(|(name, code)| (name.as_str(), code.as_str()))))
+    Ok(group_by_category(rows.iter().map(|(name, code, kind)| (name.as_str(), code.as_str(), kind.as_str()))))
 }
 
 /// The JS call that starts the script; the options are JSON-encoded, never spliced in as text.
@@ -226,6 +240,7 @@ pub fn finish_notification(groups: &[GroupOutcome], wait_minutes: u32) -> (&'sta
 #[serde(rename_all = "camelCase")]
 pub struct GroupEvent<'a> {
     pub category: &'a str,
+    pub content_type: &'a str,
     pub files: &'a [String],
     /// `running`, `done` or `error`.
     pub status: &'static str,
@@ -233,18 +248,19 @@ pub struct GroupEvent<'a> {
 }
 
 /// The event for a group that starts.
-pub fn group_started<'a>(category: &'a str, files: &'a [String]) -> GroupEvent<'a> {
-    GroupEvent { category, files, status: "running", error: None }
+pub fn group_started<'a>(category: &'a str, content_type: &'a str, files: &'a [String]) -> GroupEvent<'a> {
+    GroupEvent { category, content_type, files, status: "running", error: None }
 }
 
 /// The event for a group that ended with `status` (`done` or `error`) and the error text, if any.
 pub fn group_finished<'a>(
     category: &'a str,
+    content_type: &'a str,
     files: &'a [String],
     status: &'static str,
     error: Option<&'a str>,
 ) -> GroupEvent<'a> {
-    GroupEvent { category, files, status, error }
+    GroupEvent { category, content_type, files, status, error }
 }
 
 /// The `command` value of the events that the portal fill writes to the Журнал.
@@ -284,12 +300,12 @@ mod tests {
     #[test]
     fn group_events_serialize_in_camel_case() {
         let files = vec!["a.jpg".to_string()];
-        let started = serde_json::to_value(group_started("Animals", &files)).unwrap();
+        let started = serde_json::to_value(group_started("Animals", "photo", &files)).unwrap();
         assert_eq!(
             started,
-            serde_json::json!({"category": "Animals", "files": ["a.jpg"], "status": "running", "error": null})
+            serde_json::json!({"category": "Animals", "contentType": "photo", "files": ["a.jpg"], "status": "running", "error": null})
         );
-        let failed = serde_json::to_value(group_finished("Animals", &files, "error", Some("сбой"))).unwrap();
+        let failed = serde_json::to_value(group_finished("Animals", "photo", &files, "error", Some("сбой"))).unwrap();
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["error"], "сбой");
     }
@@ -306,6 +322,7 @@ mod tests {
     fn run_call_sends_the_job_id() {
         let options = FillOptions {
             category: "Food",
+            content_type: "photo",
             generative_ai: false,
             fictional: false,
             save: false,
@@ -381,6 +398,7 @@ mod tests {
     fn run_call_escapes_the_category() {
         let options = FillOptions {
             category: "a\"); alert(1); (\"",
+            content_type: "illustration",
             generative_ai: true,
             fictional: false,
             save: true,
@@ -392,6 +410,7 @@ mod tests {
         let json = call.strip_prefix("window.__stockPortal.run(").unwrap().strip_suffix(')').unwrap();
         let back: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(back["category"], "a\"); alert(1); (\"");
+        assert_eq!(back["contentType"], "illustration");
         assert_eq!(back["generativeAi"], true);
         assert_eq!(back["fictional"], false);
         assert_eq!(back["save"], true);
@@ -403,6 +422,7 @@ mod tests {
         let files = vec!["a.jpg".to_string(), "b.jpg".to_string()];
         let options = FillOptions {
             category: "Food",
+            content_type: "photo",
             generative_ai: false,
             fictional: false,
             save: false,
@@ -417,14 +437,37 @@ mod tests {
 
     #[test]
     fn groups_by_category_in_first_seen_order_and_flags_missing() {
-        let groups =
-            group_by_category([("a.jpg", "7"), ("b.jpg", ""), ("c.jpg", "1"), ("d.jpg", "7"), ("e.jpg", "99")]);
+        let groups = group_by_category([
+            ("a.jpg", "7", "photo"),
+            ("b.jpg", "", "photo"),
+            ("c.jpg", "1", ""),
+            ("d.jpg", "7", "photo"),
+            ("e.jpg", "99", "illustration"),
+        ]);
         let shape: Vec<(&str, Vec<&str>)> = groups
             .iter()
             .map(|group| (group.category.as_str(), group.files.iter().map(String::as_str).collect()))
             .collect();
         assert_eq!(shape, [("Food", vec!["a.jpg", "d.jpg"]), ("Animals", vec!["c.jpg"]), ("", vec!["b.jpg", "e.jpg"])]);
         assert!(group_by_category([]).is_empty());
+    }
+
+    #[test]
+    fn groups_by_category_and_content_type() {
+        let groups = group_by_category([
+            ("a.jpg", "7", "photo"),
+            ("b.jpg", "7", "illustration"),
+            ("c.jpg", "7", ""),
+            ("d.jpg", "7", "illustration"),
+        ]);
+        let shape: Vec<(&str, &str, Vec<&str>)> = groups
+            .iter()
+            .map(|g| (g.category.as_str(), g.content_type.as_str(), g.files.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            [("Food", "photo", vec!["a.jpg", "c.jpg"]), ("Food", "illustration", vec!["b.jpg", "d.jpg"])]
+        );
     }
 
     #[test]
@@ -445,6 +488,7 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!((groups[0].category.as_str(), &groups[0].files[..]), ("Food", &["a.jpg".to_string()][..]));
         assert_eq!(groups[1].category, "");
+        assert_eq!(groups[0].content_type, "photo");
     }
 
     #[test]

@@ -171,6 +171,7 @@ fn fill_blocking(
 pub async fn portal_fill(
     app: AppHandle,
     category: String,
+    content_type: String,
     generative_ai: bool,
     fictional: bool,
     save: bool,
@@ -178,7 +179,15 @@ pub async fn portal_fill(
     let window =
         app.get_webview_window(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
     tauri::async_runtime::spawn_blocking(move || {
-        let options = FillOptions { category: &category, generative_ai, fictional, save, job_id: "", files: None };
+        let options = FillOptions {
+            category: &category,
+            content_type: &content_type,
+            generative_ai,
+            fictional,
+            save,
+            job_id: "",
+            files: None,
+        };
         fill_blocking(&app, &window, &options, &AtomicBool::new(false))
     })
     .await
@@ -189,6 +198,7 @@ pub async fn portal_fill(
 #[serde(rename_all = "camelCase")]
 pub struct PortalGroupResult {
     category: String,
+    content_type: String,
     files: Vec<String>,
     status: &'static str,
     steps: Vec<String>,
@@ -332,10 +342,17 @@ pub async fn portal_fill_uploaded(
             if cancel.load(Ordering::SeqCst) {
                 let _ = app.emit(
                     GROUP_EVENT,
-                    portal::group_finished(&group.category, &group.files, "error", Some(portal::CANCELLED)),
+                    portal::group_finished(
+                        &group.category,
+                        &group.content_type,
+                        &group.files,
+                        "error",
+                        Some(portal::CANCELLED),
+                    ),
                 );
                 results.push(PortalGroupResult {
                     category: group.category,
+                    content_type: group.content_type,
                     files: group.files,
                     status: "error",
                     steps: Vec::new(),
@@ -344,13 +361,15 @@ pub async fn portal_fill_uploaded(
                 break;
             }
             if !group.category.is_empty() {
-                let _ = app.emit(GROUP_EVENT, portal::group_started(&group.category, &group.files));
+                let _ =
+                    app.emit(GROUP_EVENT, portal::group_started(&group.category, &group.content_type, &group.files));
             }
             let result = if group.category.is_empty() {
                 error_result("у файлов нет категории, они не отправлены")
             } else {
                 let options = FillOptions {
                     category: &group.category,
+                    content_type: &group.content_type,
                     generative_ai,
                     fictional,
                     save,
@@ -362,10 +381,17 @@ pub async fn portal_fill_uploaded(
             let failed = result.status == "error";
             let _ = app.emit(
                 GROUP_EVENT,
-                portal::group_finished(&group.category, &group.files, result.status, result.error.as_deref()),
+                portal::group_finished(
+                    &group.category,
+                    &group.content_type,
+                    &group.files,
+                    result.status,
+                    result.error.as_deref(),
+                ),
             );
             results.push(PortalGroupResult {
                 category: group.category,
+                content_type: group.content_type,
                 files: group.files,
                 status: result.status,
                 steps: result.steps,

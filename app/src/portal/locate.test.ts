@@ -40,6 +40,15 @@ describe('portal locators', () => {
     expect(category?.valueFor('Nope')).toBeNull()
   })
 
+  it('finds the File type select and maps our types to its options by their text', () => {
+    const { contentType } = locatePortal(document)
+    expect(contentType?.select.name).toBe('contentType')
+    expect(contentType?.valueFor('photo')).toBe('1')
+    expect(contentType?.valueFor('illustration')).toBe('2')
+    document.querySelectorAll('select[name="contentType"] option').forEach((option) => ((option as HTMLOptionElement).value = `v-${option.textContent}`))
+    expect(locatePortal(document).contentType?.valueFor('illustration')).toBe('v-Illustrations')
+  })
+
   it('reads the current category from the select value, not the stale selected attribute', () => {
     const { category } = locatePortal(document)
     if (!category) throw new Error('no category control')
@@ -103,6 +112,7 @@ describe('portal locators', () => {
     expect(preflightPage(document).ok).toBe(true)
     expect(preflightPanel(document).missing).toEqual([
       'sidePanel',
+      'contentType',
       'category',
       'generativeAi',
       'saveWork',

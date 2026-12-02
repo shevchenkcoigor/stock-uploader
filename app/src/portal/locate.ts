@@ -17,6 +17,17 @@ export interface CategoryControl {
   valueFor: (name: string) => string | null
 }
 
+/** Our name of the portal's File type; the Rust side sends exactly these. */
+export type ContentType = 'photo' | 'illustration'
+
+export interface ContentTypeControl {
+  readonly select: HTMLSelectElement
+  /** Portal option value for our type, found by the option's visible text; null when the portal has none. */
+  valueFor: (type: ContentType) => string | null
+  /** Visible text of the chosen option, for messages. */
+  currentLabel: () => string
+}
+
 /** The side panel footer: which portal files the panel describes and what they were uploaded as. */
 export interface FileIds {
   readonly ids: readonly string[]
@@ -36,6 +47,7 @@ export interface PortalElements {
   readonly selectAll: HTMLInputElement | null
   readonly sidePanel: HTMLElement | null
   readonly category: CategoryControl | null
+  readonly contentType: ContentTypeControl | null
   readonly generativeAi: HTMLInputElement | null
   /** "People and Property are fictional"; null unless `generativeAi` is checked. */
   readonly fictional: HTMLInputElement | null
@@ -58,6 +70,7 @@ const SELECTORS = {
   label: 'label',
   checkbox: 'input[type="checkbox"]',
   sidePanel: '[data-t="content-side-panel"]',
+  contentTypeSelect: '[data-t="content-side-panel"] select[name="contentType"]',
   categorySelect: '[data-t="content-tagger-category-wrapper"] select[name="category"]',
   categoryButton: '[data-t="content-tagger-category-wrapper"] button[data-t="content-tagger-category-select"]',
   generativeAi: 'input#content-tagger-generative-ai-checkbox',
@@ -67,6 +80,12 @@ const SELECTORS = {
   fileIds: '[data-t="asset-sidebar-footer-file-ids"]',
   submit: 'button[data-t="submit-moderation-button"]',
 } as const
+
+/**
+ * Option texts of the File type select (English portal). Options are found by text, not by value: the values
+ * (`1`, `2` in the fixture) were never checked against the real portal.
+ */
+const CONTENT_TYPE_TEXT: Readonly<Record<ContentType, string>> = { photo: 'Photos', illustration: 'Illustrations' }
 
 const SELECT_ALL_TEXT = 'Select All'
 /** Thumbnail file names look like `220_F_<file id>_<hash>.jpg`. */
@@ -104,6 +123,19 @@ function categoryOf(doc: Document): CategoryControl | null {
   }
 }
 
+function contentTypeOf(doc: Document): ContentTypeControl | null {
+  const select = doc.querySelector<HTMLSelectElement>(SELECTORS.contentTypeSelect)
+  if (!select) return null
+  return {
+    select,
+    valueFor: (type) => {
+      const option = Array.from(select.options).find((item) => item.text.trim() === CONTENT_TYPE_TEXT[type])
+      return option ? option.value : null
+    },
+    currentLabel: () => select.selectedOptions[0]?.text.trim() ?? '',
+  }
+}
+
 // Returns null when the text does not parse or ids and names cannot be paired one to one.
 function fileIdsOf(doc: Document): FileIds | null {
   const text = doc.querySelector(SELECTORS.fileIds)?.textContent?.trim() ?? ''
@@ -138,6 +170,7 @@ export function locatePortal(doc: Document): PortalElements {
     selectAll: selectAllOf(doc),
     sidePanel: doc.querySelector<HTMLElement>(SELECTORS.sidePanel),
     category: categoryOf(doc),
+    contentType: contentTypeOf(doc),
     generativeAi,
     fictional: generativeAi?.checked ? doc.querySelector<HTMLInputElement>(SELECTORS.fictional) : null,
     saveWork: doc.querySelector<HTMLButtonElement>(SELECTORS.saveWork),
@@ -168,6 +201,7 @@ export function preflightPanel(doc: Document): PreflightResult {
   const found = locatePortal(doc)
   return preflightResult({
     sidePanel: found.sidePanel !== null,
+    contentType: found.contentType !== null,
     category: found.category !== null,
     generativeAi: found.generativeAi !== null,
     fictional: !found.generativeAi?.checked || found.fictional !== null,

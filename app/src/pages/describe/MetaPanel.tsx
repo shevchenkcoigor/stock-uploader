@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { StatusChip } from '../../components/StatusChip'
 import { TagEditor } from '../../components/TagEditor'
-import { filesApi, type FileRow, type ModelChoice } from '../../lib/api'
+import { filesApi, type ContentType, type FileRow, type ModelChoice } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
+import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { viewOf } from '../../lib/status'
 import { EDITABLE_STATUSES, RECAPTIONABLE, formatSize, modelTitle, resolutionText, type Dimensions } from '../../lib/describe'
 
@@ -14,8 +15,9 @@ interface Draft {
   title: string | null
   keywords: string[] | null
   category: string | null
+  contentType: ContentType | null
 }
-const NO_DRAFT: Draft = { title: null, keywords: null, category: null }
+const NO_DRAFT: Draft = { title: null, keywords: null, category: null, contentType: null }
 
 function Preview({ path }: { path: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined)
@@ -48,7 +50,7 @@ interface Props {
   dims: Dimensions
   hasPrev: boolean
   hasNext: boolean
-  onSave: (filename: string, title: string, keywords: string[], category: string) => void
+  onSave: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null) => void
   onStatus: (filename: string, status: string) => void
   onApprove: (filename: string) => void
   onStep: (delta: number) => void
@@ -76,12 +78,14 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
       title: current.title !== null && row && current.title.trim() !== row.title ? current.title : null,
       keywords: null,
       category: null,
+      contentType: null,
     }))
   }
 
   const title = draft.title ?? row?.title ?? ''
   const keywords = draft.keywords ?? row?.keywords ?? []
   const category = draft.category ?? row?.category ?? ''
+  const contentType = draft.contentType ?? row?.contentType ?? 'photo'
 
   const commit = (next: Partial<Draft>) => {
     if (!row) return
@@ -89,7 +93,7 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
     timer.current = undefined
     const merged = { ...draft, ...next }
     setDraft(merged)
-    onSave(row.filename, (merged.title ?? row.title).trim(), merged.keywords ?? row.keywords, merged.category ?? row.category)
+    onSave(row.filename, (merged.title ?? row.title).trim(), merged.keywords ?? row.keywords, merged.category ?? row.category, merged.contentType)
   }
   useEffect(() => {
     commitRef.current = () => commit({})
@@ -163,6 +167,19 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
           <option value="">—</option>
           {CATEGORY_OPTIONS.map(({ code, name }) => (
             <option key={code} value={code}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <span className={fieldLabel}>Тип файла</span>
+        <select
+          value={contentType}
+          disabled={disabled}
+          onChange={(event) => commit({ contentType: event.target.value as ContentType })}
+          className={inputClass}
+        >
+          {CONTENT_TYPE_OPTIONS.map(({ value, name }) => (
+            <option key={value} value={value}>
               {name}
             </option>
           ))}

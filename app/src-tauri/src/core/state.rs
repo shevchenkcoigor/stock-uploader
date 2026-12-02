@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::metadata::Item;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 pub const PENDING: &str = "pending";
 pub const INVALID: &str = "invalid";
@@ -20,6 +20,25 @@ pub const REVIEW: &str = "review";
 
 const HASH_SUFFIX_CHARS: usize = 8;
 const HASH_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// The portal's File type values; stored in `files.content_type`, where an empty value (an older row, or a
+/// caption without a usable guess) means `photo`.
+pub const CONTENT_TYPES: [&str; 2] = ["photo", "illustration"];
+pub const DEFAULT_CONTENT_TYPE: &str = CONTENT_TYPES[0];
+
+/// The stored value as a File type: empty or unknown reads as the default.
+pub fn effective_content_type(stored: &str) -> &str {
+    CONTENT_TYPES.iter().find(|known| **known == stored).copied().unwrap_or(DEFAULT_CONTENT_TYPE)
+}
+
+fn check_content_type(value: Option<&str>) -> AppResult<()> {
+    match value {
+        Some(value) if !CONTENT_TYPES.contains(&value) => {
+            Err(AppError::Invalid(format!("неизвестный тип файла: {value}")))
+        }
+        _ => Ok(()),
+    }
+}
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files (
@@ -393,6 +412,8 @@ pub struct FileRow {
     pub title: String,
     pub keywords: Vec<String>,
     pub category: String,
+    /// `photo` or `illustration`.
+    pub content_type: String,
     pub status: String,
     pub error: Option<String>,
     pub updated_at: String,
@@ -400,7 +421,7 @@ pub struct FileRow {
 
 pub fn files_to_describe(conn: &Connection) -> AppResult<Vec<FileRow>> {
     let mut stmt = conn.prepare(
-        "SELECT filename, path, size, title, keywords, category, status, error, updated_at
+        "SELECT filename, path, size, title, keywords, category, status, error, updated_at, content_type
          FROM files WHERE status IN (?, ?, ?, ?) ORDER BY id",
     )?;
     let rows = stmt
@@ -417,6 +438,7 @@ pub fn files_to_describe(conn: &Connection) -> AppResult<Vec<FileRow>> {
                     status: row.get(6)?,
                     error: row.get(7)?,
                     updated_at: row.get(8)?,
+                    content_type: effective_content_type(&row.get::<_, String>(9)?).to_string(),
                 })
             },
         )?
@@ -432,16 +454,19 @@ pub fn update_metadata(
     title: &str,
     keywords: &[String],
     category: &str,
+    content_type: Option<&str>,
 ) -> AppResult<bool> {
+    check_content_type(content_type)?;
     let keywords = keywords_json(keywords);
     let changed = conn.execute(
-        "UPDATE files SET title = ?, keywords = ?, category = ?, updated_at = ?,
+        "UPDATE files SET title = ?, keywords = ?, category = ?, content_type = COALESCE(?, content_type), updated_at = ?,
          status = CASE WHEN status = ? AND ? != '' AND ? != '[]' THEN ? ELSE status END
          WHERE filename = ? AND status IN (?, ?, ?, ?)",
         params![
             title,
             keywords,
             category,
+            content_type,
             now(),
             NEEDS_METADATA,
             title,
@@ -457,11 +482,18 @@ pub fn update_metadata(
     Ok(changed > 0)
 }
 
-/// Adds one keyword to, and/or sets the category of, several files; returns how many were touched.
-/// The keyword is appended (never twice, at most MAX_KEYWORDS), the category replaces the old one.
-pub fn bulk_edit(conn: &Connection, filenames: &[String], tag: &str, category: Option<&str>) -> AppResult<usize> {
+/// Adds one keyword to, and/or sets the category and/or the File type of, several files; returns how many were
+/// touched. The keyword is appended (never twice, at most MAX_KEYWORDS), the category and type replace the old ones.
+pub fn bulk_edit(
+    conn: &Connection,
+    filenames: &[String],
+    tag: &str,
+    category: Option<&str>,
+    content_type: Option<&str>,
+) -> AppResult<usize> {
+    check_content_type(content_type)?;
     let tag = tag.trim();
-    if filenames.is_empty() || (tag.is_empty() && category.is_none()) {
+    if filenames.is_empty() || (tag.is_empty() && category.is_none() && content_type.is_none()) {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
@@ -486,7 +518,7 @@ pub fn bulk_edit(conn: &Connection, filenames: &[String], tag: &str, category: O
         {
             keywords.push(tag.to_string());
         }
-        update_metadata(&tx, filename, &title, &keywords, category.unwrap_or(&old_category))?;
+        update_metadata(&tx, filename, &title, &keywords, category.unwrap_or(&old_category), content_type)?;
         changed += 1;
     }
     tx.commit()?;
@@ -498,7 +530,7 @@ pub fn bulk_edit(conn: &Connection, filenames: &[String], tag: &str, category: O
 /// needs a title and keywords: a file without them stays as it is.
 pub fn set_status(conn: &Connection, filenames: &[String], status: &str) -> AppResult<usize> {
     if !EDITABLE_STATUSES.contains(&status) {
-        return Err(crate::error::AppError::Invalid(format!("not a status of the description page: {status}")));
+        return Err(AppError::Invalid(format!("not a status of the description page: {status}")));
     }
     if filenames.is_empty() {
         return Ok(0);
@@ -664,10 +696,12 @@ pub fn pending_files(conn: &Connection) -> AppResult<Vec<UploadFile>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// `(flat file name, category code)` of every uploaded file, in scan order.
-pub fn uploaded_categories(conn: &Connection) -> AppResult<Vec<(String, String)>> {
-    let mut stmt = conn.prepare("SELECT filename, category FROM files WHERE status = ? ORDER BY id")?;
-    let rows = stmt.query_map(params![UPLOADED], |row| Ok((row.get(0)?, row.get(1)?)))?;
+/// `(flat file name, category code, File type)` of every uploaded file, in scan order.
+pub fn uploaded_categories(conn: &Connection) -> AppResult<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare("SELECT filename, category, content_type FROM files WHERE status = ? ORDER BY id")?;
+    let rows = stmt.query_map(params![UPLOADED], |row| {
+        Ok((row.get(0)?, row.get(1)?, effective_content_type(&row.get::<_, String>(2)?).to_string()))
+    })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
