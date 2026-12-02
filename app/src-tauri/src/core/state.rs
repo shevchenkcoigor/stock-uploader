@@ -713,6 +713,16 @@ pub fn mark_uploaded(conn: &Connection, path: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// Marks the `uploaded` files with these flat names as submitted; other names and statuses are left alone.
+pub fn mark_named_submitted(conn: &Connection, filenames: &[String]) -> AppResult<usize> {
+    let mut stmt = conn.prepare("UPDATE files SET status = ?, updated_at = ? WHERE filename = ? AND status = ?")?;
+    let mut count = 0;
+    for name in filenames {
+        count += stmt.execute(params![SUBMITTED, now(), name, UPLOADED])?;
+    }
+    Ok(count)
+}
+
 /// Marks every uploaded file as submitted; returns how many.
 pub fn mark_all_submitted(conn: &Connection) -> AppResult<usize> {
     Ok(conn

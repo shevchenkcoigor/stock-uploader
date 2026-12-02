@@ -227,12 +227,14 @@ var StockPortalBundle = (function(exports) {
 	* Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
 	* Names already in `cache` are not probed again; a cached id counts only while its tile is on the page.
 	* `modifiers` remembers which modifier key adds a tile, so the next group does not search again.
+	* With `skipped` given, names not found on the page are pushed into it instead of failing, unless none is
+	* found at all (then the same error as without it, so a wrong page is still retried).
 	* Resolves to the ids of the selected files. Never touches Submit or Delete.
 	*/
 	async function selectFiles(doc, names, steps, timing = {
 		settleMs: 1500,
 		pollMs: 50
-	}, cache = /* @__PURE__ */ new Map(), modifiers = {}) {
+	}, cache = /* @__PURE__ */ new Map(), modifiers = {}, skipped = null) {
 		const tiles = locatePortal(doc).tiles;
 		const idsByName = /* @__PURE__ */ new Map();
 		const ambiguous = /* @__PURE__ */ new Set();
@@ -252,8 +254,9 @@ var StockPortalBundle = (function(exports) {
 			else idsByName.set(name, tile.fileId);
 		}
 		const missing = names.filter((name) => !idsByName.has(name));
-		if (missing.length > 0) throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(", ")}`);
+		if (missing.length > 0 && (skipped === null || idsByName.size === 0)) throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(", ")}`);
 		if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(", ")}`);
+		if (skipped !== null) skipped.push(...missing);
 		const wanted = new Set(idsByName.values());
 		await applySelection(doc, [...wanted], steps, timing, modifiers);
 		steps.push(`выбрано файлов: ${wanted.size}`);
@@ -513,9 +516,10 @@ var StockPortalBundle = (function(exports) {
 	}
 	/**
 	* Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+	* `skipped` receives the names left out when `skipMissing` is set.
 	* `cache` keeps the names learned while selecting files, so a later group does not probe again.
 	*/
-	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING, cache = /* @__PURE__ */ new Map(), modifiers = {}) {
+	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING, cache = /* @__PURE__ */ new Map(), modifiers = {}, skipped = []) {
 		throwIfCancelled(timing.cancel);
 		const page = preflightPage(doc);
 		if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(", ")}`);
@@ -524,7 +528,8 @@ var StockPortalBundle = (function(exports) {
 			pollMs: timing.pollMs,
 			cancel: timing.cancel
 		};
-		const ids = options.files ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers) : locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId);
+		const ids = options.files ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers, options.skipMissing ? skipped : null) : locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId);
+		if (skipped.length > 0) steps.push(`пропущено ${skipped.length}: нет в портале`);
 		if (ids.length === 0) throw new Error("в портале не выбран ни один файл");
 		await waitSettled(doc, ids, timing);
 		const panel = preflightPanel(doc);
@@ -563,7 +568,8 @@ var StockPortalBundle = (function(exports) {
 	var idleJob = () => ({
 		jobId: "",
 		status: "idle",
-		steps: []
+		steps: [],
+		skipped: []
 	});
 	function createPortal(doc) {
 		let job = idleJob();
@@ -580,7 +586,8 @@ var StockPortalBundle = (function(exports) {
 				const current = {
 					jobId: options.jobId,
 					status: "running",
-					steps: []
+					steps: [],
+					skipped: []
 				};
 				job = current;
 				const previous = ended;
@@ -591,7 +598,7 @@ var StockPortalBundle = (function(exports) {
 						await fillSelected(doc, options, current.steps, {
 							...DEFAULT_TIMING,
 							cancel: flag
-						}, names, modifiers);
+						}, names, modifiers, current.skipped);
 						current.status = "done";
 					} catch (reason) {
 						current.status = "error";

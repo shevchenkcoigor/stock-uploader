@@ -65,6 +65,8 @@ async function nameOf(doc: Document, fileId: string, timing: SelectTiming): Prom
  * Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
  * Names already in `cache` are not probed again; a cached id counts only while its tile is on the page.
  * `modifiers` remembers which modifier key adds a tile, so the next group does not search again.
+ * With `skipped` given, names not found on the page are pushed into it instead of failing, unless none is
+ * found at all (then the same error as without it, so a wrong page is still retried).
  * Resolves to the ids of the selected files. Never touches Submit or Delete.
  */
 export async function selectFiles(
@@ -74,6 +76,7 @@ export async function selectFiles(
   timing: SelectTiming = { settleMs: 1500, pollMs: 50 },
   cache: NameCache = new Map(),
   modifiers: ModifierMemory = {},
+  skipped: string[] | null = null,
 ): Promise<string[]> {
   const tiles = locatePortal(doc).tiles
   const idsByName = new Map<string, string>()
@@ -94,10 +97,11 @@ export async function selectFiles(
     else idsByName.set(name, tile.fileId)
   }
   const missing = names.filter((name) => !idsByName.has(name))
-  if (missing.length > 0) {
+  if (missing.length > 0 && (skipped === null || idsByName.size === 0)) {
     throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(', ')}`)
   }
   if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(', ')}`)
+  if (skipped !== null) skipped.push(...missing)
 
   const wanted = new Set(idsByName.values())
   await applySelection(doc, [...wanted], steps, timing, modifiers)

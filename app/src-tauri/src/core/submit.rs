@@ -21,6 +21,14 @@ pub fn mark_submitted(conn: &Connection) -> AppResult<SubmittedReport> {
     Ok(SubmittedReport { count })
 }
 
+/// Records that the `uploaded` files with these flat names were submitted in the portal (for the files the
+/// portal no longer lists). Names that are unknown or not `uploaded` are ignored.
+pub fn mark_files_submitted(conn: &Connection, filenames: &[String]) -> AppResult<SubmittedReport> {
+    let count = state::mark_named_submitted(conn, filenames)?;
+    state::log_event(conn, "submitted", &format!("{count} files marked submitted"), "info", None)?;
+    Ok(SubmittedReport { count })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +58,37 @@ mod tests {
         let message: String =
             conn.query_row("SELECT message FROM events ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_eq!(message, "1 files marked submitted");
+    }
+
+    #[test]
+    fn named_files_are_marked_only_when_uploaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = state::open_db(&dir.path().join("state.db")).unwrap();
+        for (name, status) in [
+            ("a.jpg", "uploaded"),
+            ("b.jpg", "uploaded"),
+            ("c.jpg", "pending"),
+            ("d.jpg", "submitted"),
+            ("e.jpg", "invalid"),
+        ] {
+            conn.execute(
+                "INSERT INTO files (path, filename, size, sha256, root, status, updated_at)
+                 VALUES (?, ?, 5, ?, '/r', ?, 't')",
+                rusqlite::params![format!("/r/{name}"), name, name, status],
+            )
+            .unwrap();
+        }
+        let names = ["a.jpg", "c.jpg", "d.jpg", "e.jpg", "zzz.jpg"].map(String::from);
+        assert_eq!(mark_files_submitted(&conn, &names).unwrap().count, 1);
+        let statuses: Vec<String> = conn
+            .prepare("SELECT status FROM files ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(statuses, ["submitted", "uploaded", "pending", "submitted", "invalid"]);
+        let left = crate::core::portal::uploaded_groups(&conn).unwrap();
+        assert_eq!(left.iter().map(|g| g.files.len()).sum::<usize>(), 1);
     }
 }

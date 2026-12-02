@@ -384,7 +384,7 @@ describe('fillSelected', () => {
   })
 })
 
-async function settled(portal: StockPortal): Promise<{ status: string; steps: string[]; error?: string }> {
+async function settled(portal: StockPortal): Promise<{ status: string; steps: string[]; skipped: string[]; error?: string }> {
   await vi.waitFor(() => expect(JSON.parse(portal.state()).status).not.toBe('running'), { timeout: 5000, interval: 10 })
   return JSON.parse(portal.state())
 }
@@ -459,12 +459,23 @@ describe('window.__stockPortal job', () => {
 
   it('returns at once, then reports steps and the final status as JSON', async () => {
     const portal = createPortal(document)
-    expect(JSON.parse(portal.state())).toEqual({ jobId: '', status: 'idle', steps: [] })
+    expect(JSON.parse(portal.state())).toEqual({ jobId: '', status: 'idle', steps: [], skipped: [] })
     portal.run(OPTIONS)
     expect(JSON.parse(portal.state()).status).toBe('running')
     const state = await settled(portal)
     expect(state.status).toBe('done')
     expect(state.steps.length).toBeGreaterThan(2)
+  })
+
+  it('reports the skipped names in the state and an empty list otherwise', async () => {
+    const portal = createPortal(document)
+    portal.run(OPTIONS)
+    expect((await settled(portal)).skipped).toEqual([])
+    document.body.innerHTML = '<p>x</p>'
+    portal.run({ ...OPTIONS, jobId: 'job-2', files: ['gone.jpeg'], skipMissing: true })
+    const failed = await settled(portal)
+    expect(failed.status).toBe('error')
+    expect(failed.skipped).toEqual([])
   })
 
   it('reports an error with its message', async () => {

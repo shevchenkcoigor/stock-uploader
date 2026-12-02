@@ -22,6 +22,8 @@ export interface FillOptions {
   readonly save: boolean
   /** Portal file names to select first; absent means the current selection is used. */
   readonly files?: readonly string[]
+  /** With `files`: select the ones found and skip the rest (reported); fail only when none is found. */
+  readonly skipMissing?: boolean
   /** Unique per group run; the page echoes it in its state so Rust knows whose state it reads. */
   readonly jobId: string
 }
@@ -285,6 +287,7 @@ async function recheckAfterSave(
 
 /**
  * Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+ * `skipped` receives the names left out when `skipMissing` is set.
  * `cache` keeps the names learned while selecting files, so a later group does not probe again.
  */
 export async function fillSelected(
@@ -294,16 +297,18 @@ export async function fillSelected(
   timing: Timing = DEFAULT_TIMING,
   cache: NameCache = new Map(),
   modifiers: ModifierMemory = {},
+  skipped: string[] = [],
 ): Promise<void> {
   throwIfCancelled(timing.cancel)
   const page = preflightPage(doc)
   if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(', ')}`)
   const selectTiming = { settleMs: timing.settleMs, pollMs: timing.pollMs, cancel: timing.cancel }
   const ids = options.files
-    ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers)
+    ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers, options.skipMissing ? skipped : null)
     : locatePortal(doc)
         .tiles.filter((tile) => tile.selected)
         .map((tile) => tile.fileId)
+  if (skipped.length > 0) steps.push(`пропущено ${skipped.length}: нет в портале`)
   if (ids.length === 0) throw new Error('в портале не выбран ни один файл')
   await waitSettled(doc, ids, timing)
   const panel = preflightPanel(doc)

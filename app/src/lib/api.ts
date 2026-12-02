@@ -188,6 +188,8 @@ export const uploadApi = {
   start: () => invoke<UploadReport>('upload_start'),
   pause: () => invoke<void>('upload_pause'),
   markSubmitted: () => invoke<SubmittedReport>('upload_mark_submitted'),
+  /** Marks only these uploaded files (flat SFTP names) as submitted. */
+  markFilesSubmitted: (filenames: string[]) => invoke<SubmittedReport>('upload_mark_files_submitted', { filenames }),
   openPortal: () => invoke<void>('portal_open'),
   fillPortal: (options: PortalFillOptions) => invoke<PortalFillResult>('portal_fill', { ...options }),
   /** Fills every uploaded file in the portal by its own category, one result per category. */
@@ -208,6 +210,8 @@ export interface PortalGroupEvent {
   files: string[]
   status: 'running' | 'done' | 'error'
   error?: string | null
+  /** Flat SFTP names of the group's files that were not in the portal and were left out. */
+  skipped: string[]
 }
 
 export interface PortalGroupResult {
@@ -217,6 +221,8 @@ export interface PortalGroupResult {
   status: 'done' | 'error'
   steps: string[]
   error?: string | null
+  /** Flat SFTP names left out because the portal does not list them. */
+  skipped: string[]
 }
 
 export interface PortalFillOptions {
@@ -231,6 +237,7 @@ export interface PortalFillResult {
   status: 'done' | 'error'
   steps: string[]
   error?: string
+  skipped: string[]
 }
 
 export interface SubmittedReport {

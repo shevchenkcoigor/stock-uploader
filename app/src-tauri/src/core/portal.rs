@@ -21,9 +21,12 @@ pub struct FillOptions<'a> {
     pub save: bool,
     /// Identifies this run in the page's state; `fill_blocking` sets it for every run.
     pub job_id: &'a str,
-    /// Portal file names to select first; the script errors if any is missing on the page.
+    /// Portal file names to select first; the script errors if none is on the page (or, without
+    /// `skip_missing`, if any is missing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<&'a [String]>,
+    /// Select the names that are on the page and report the others in `skipped` instead of failing.
+    pub skip_missing: bool,
 }
 
 /// The files of one category and File type to fill in together, or the files that cannot be sent.
@@ -119,6 +122,9 @@ pub struct PortalState {
     pub steps: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Names from `files` that the portal does not list and that the run left out.
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 /// Parses what `eval_with_callback` delivers for `state()`: the callback value is JSON, and the script
@@ -216,6 +222,7 @@ pub const CANCELLED: &str = "отменено";
 #[derive(Debug, Clone, Copy)]
 pub struct GroupOutcome<'a> {
     pub files: usize,
+    pub skipped: usize,
     pub error: Option<&'a str>,
 }
 
@@ -224,7 +231,14 @@ pub fn finish_notification(groups: &[GroupOutcome], wait_minutes: u32) -> (&'sta
     match groups.last().and_then(|group| group.error) {
         None => {
             let files: usize = groups.iter().map(|group| group.files).sum();
-            ("Портал заполнен", format!("Портал заполнен: {} групп, {files} файлов", groups.len()))
+            let skipped: usize = groups.iter().map(|group| group.skipped).sum();
+            let mut body = format!("Портал заполнен: {} групп, {files} файлов", groups.len());
+            if skipped > 0 {
+                body.push_str(&format!(
+                    ", пропущено {skipped}: нет в портале (отправлены на проверку или ещё не появились)"
+                ));
+            }
+            ("Портал заполнен", body)
         }
         Some(CANCELLED) => ("Заполнение отменено", "Заполнение отменено".to_string()),
         Some(error) if is_wrong_page_error(error) => ("Портал не готов", WRONG_PAGE_ADVICE.to_string()),
@@ -245,11 +259,13 @@ pub struct GroupEvent<'a> {
     /// `running`, `done` or `error`.
     pub status: &'static str,
     pub error: Option<&'a str>,
+    /// Names the portal does not list, left out of the fill.
+    pub skipped: &'a [String],
 }
 
 /// The event for a group that starts.
 pub fn group_started<'a>(category: &'a str, content_type: &'a str, files: &'a [String]) -> GroupEvent<'a> {
-    GroupEvent { category, content_type, files, status: "running", error: None }
+    GroupEvent { category, content_type, files, status: "running", error: None, skipped: &[] }
 }
 
 /// The event for a group that ended with `status` (`done` or `error`) and the error text, if any.
@@ -259,8 +275,9 @@ pub fn group_finished<'a>(
     files: &'a [String],
     status: &'static str,
     error: Option<&'a str>,
+    skipped: &'a [String],
 ) -> GroupEvent<'a> {
-    GroupEvent { category, content_type, files, status, error }
+    GroupEvent { category, content_type, files, status, error, skipped }
 }
 
 /// The `command` value of the events that the portal fill writes to the Журнал.
@@ -268,13 +285,26 @@ pub const LOG_COMMAND: &str = "portal_fill";
 
 /// Level and message of the Журнал event for one finished group: the first line is the summary
 /// («Портал: <category>, файлов N: готово» or «…: ошибка: <error>»), the steps follow, one per line.
-pub fn log_entry(category: &str, files: usize, steps: &[String], error: Option<&str>) -> (&'static str, String) {
+pub fn log_entry(
+    category: &str,
+    files: usize,
+    skipped: &[String],
+    steps: &[String],
+    error: Option<&str>,
+) -> (&'static str, String) {
     let category = if category.is_empty() { "без категории" } else { category };
     let (level, outcome) = match error {
         None => ("info", "готово".to_string()),
         Some(error) => ("error", format!("ошибка: {error}")),
     };
     let mut message = format!("Портал: {category}, файлов {files}: {outcome}");
+    if !skipped.is_empty() {
+        message.push_str(&format!(
+            "\nпропущено {}: нет в портале (отправлены на проверку или ещё не появились): {}",
+            skipped.len(),
+            skipped.join(", ")
+        ));
+    }
     for step in steps {
         message.push('\n');
         message.push_str(step);
@@ -289,10 +319,10 @@ mod tests {
     #[test]
     fn log_entry_has_a_summary_line_then_the_steps() {
         let steps = vec!["выбрано 2 файла".to_string(), "категория".to_string()];
-        let (level, message) = log_entry("Animals", 2, &steps, None);
+        let (level, message) = log_entry("Animals", 2, &[], &steps, None);
         assert_eq!(level, "info");
         assert_eq!(message, "Портал: Animals, файлов 2: готово\nвыбрано 2 файла\nкатегория");
-        let (level, message) = log_entry("", 1, &[], Some("отменено"));
+        let (level, message) = log_entry("", 1, &[], &[], Some("отменено"));
         assert_eq!(level, "error");
         assert_eq!(message, "Портал: без категории, файлов 1: ошибка: отменено");
     }
@@ -303,11 +333,37 @@ mod tests {
         let started = serde_json::to_value(group_started("Animals", "photo", &files)).unwrap();
         assert_eq!(
             started,
-            serde_json::json!({"category": "Animals", "contentType": "photo", "files": ["a.jpg"], "status": "running", "error": null})
+            serde_json::json!({"category": "Animals", "contentType": "photo", "files": ["a.jpg"], "status": "running", "error": null, "skipped": []})
         );
-        let failed = serde_json::to_value(group_finished("Animals", "photo", &files, "error", Some("сбой"))).unwrap();
+        let failed =
+            serde_json::to_value(group_finished("Animals", "photo", &files, "error", Some("сбой"), &[])).unwrap();
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["error"], "сбой");
+    }
+
+    #[test]
+    fn state_reports_skipped_names() {
+        let state = parse_state(r#"{"jobId":"j","status":"done","skipped":["b.jpg"]}"#).unwrap();
+        assert_eq!(state.skipped, ["b.jpg"]);
+        assert!(parse_state(r#"{"status":"done"}"#).unwrap().skipped.is_empty());
+    }
+
+    #[test]
+    fn skipped_files_show_in_the_log_and_the_notification() {
+        let skipped = vec!["b.jpg".to_string(), "c.jpg".to_string()];
+        let (_, message) = log_entry("Food", 3, &skipped, &[], None);
+        assert_eq!(
+            message,
+            "Портал: Food, файлов 3: готово\nпропущено 2: нет в портале (отправлены на проверку или ещё не появились): b.jpg, c.jpg"
+        );
+        let groups = [GroupOutcome { files: 3, skipped: 2, error: None }];
+        let (_, body) = finish_notification(&groups, 0);
+        assert_eq!(
+            body,
+            "Портал заполнен: 1 групп, 3 файлов, пропущено 2: нет в портале (отправлены на проверку или ещё не появились)"
+        );
+        let event = serde_json::to_value(group_finished("Food", &[], "done", None, &skipped)).unwrap();
+        assert_eq!(event["skipped"], serde_json::json!(["b.jpg", "c.jpg"]));
     }
 
     #[test]
@@ -328,6 +384,7 @@ mod tests {
             save: false,
             job_id: "j9",
             files: None,
+            skip_missing: false,
         };
         assert!(run_call(&options).unwrap().contains(r#""jobId":"j9""#));
     }
@@ -351,7 +408,7 @@ mod tests {
     #[test]
     fn wrong_page_gets_its_own_notification() {
         let page = [GroupOutcome {
-            files: 1, error: Some("не та страница портала, не найдено: a")
+            files: 1, skipped: 0, error: Some("не та страница портала, не найдено: a")
         }];
         assert_eq!(finish_notification(&page, 5).1, WRONG_PAGE_ADVICE);
         assert_eq!(finish_notification(&page, 0).1, WRONG_PAGE_ADVICE);
@@ -359,16 +416,17 @@ mod tests {
 
     #[test]
     fn finish_notification_covers_every_outcome() {
-        let ok = [GroupOutcome { files: 2, error: None }, GroupOutcome { files: 3, error: None }];
+        let ok =
+            [GroupOutcome { files: 2, skipped: 0, error: None }, GroupOutcome { files: 3, skipped: 0, error: None }];
         assert_eq!(finish_notification(&ok, 0).1, "Портал заполнен: 2 групп, 5 файлов");
-        let cancelled = [GroupOutcome { files: 2, error: Some(CANCELLED) }];
+        let cancelled = [GroupOutcome { files: 2, skipped: 0, error: Some(CANCELLED) }];
         assert_eq!(finish_notification(&cancelled, 5).1, "Заполнение отменено");
         let missing = [GroupOutcome {
-            files: 1, error: Some("на текущей странице портала нет файлов: a")
+            files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
         }];
         assert_eq!(finish_notification(&missing, 5).1, "Файлы не появились в портале за 5 мин");
         assert!(finish_notification(&missing, 0).1.starts_with("Ошибка заполнения портала: на текущей"));
-        let other = [GroupOutcome { files: 1, error: Some("сбой") }];
+        let other = [GroupOutcome { files: 1, skipped: 0, error: Some("сбой") }];
         assert_eq!(finish_notification(&other, 5).1, "Ошибка заполнения портала: сбой");
     }
 
@@ -404,6 +462,7 @@ mod tests {
             save: true,
             job_id: "j1",
             files: None,
+            skip_missing: false,
         };
         let call = run_call(&options).unwrap();
         assert!(call.starts_with("window.__stockPortal.run({"));
@@ -428,11 +487,13 @@ mod tests {
             save: false,
             job_id: "j2",
             files: Some(&files),
+            skip_missing: true,
         };
         let call = run_call(&options).unwrap();
         let json = call.strip_prefix("window.__stockPortal.run(").unwrap().strip_suffix(')').unwrap();
         let back: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(back["files"], serde_json::json!(["a.jpg", "b.jpg"]));
+        assert_eq!(back["skipMissing"], true);
     }
 
     #[test]

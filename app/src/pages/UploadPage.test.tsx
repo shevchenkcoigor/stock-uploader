@@ -151,7 +151,7 @@ describe('Upload page', () => {
     await screen.findByText('a.jpg')
     await user.click(screen.getByLabelText('Generative AI'))
     await user.click(button('Заполнить'))
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: false, fictional: false, save: false, waitMinutes: 30 }))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: false, fictional: false, save: true, waitMinutes: 30 }))
     expect(await screen.findByText('нет загруженных файлов')).toBeTruthy()
   })
 
@@ -170,9 +170,7 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     await user.click(screen.getByLabelText('Вымышленные люди и объекты'))
-    expect(screen.queryByText(/ещё не проверена/)).toBeNull()
-    await user.click(screen.getByLabelText('Save work после группы'))
-    expect(screen.getByText(/ещё не проверена/)).toBeTruthy()
+    expect(screen.queryByLabelText('Save work после группы')).toBeNull()
     await user.click(button('Заполнить'))
 
     expect(await screen.findByText('ОШИБКА (Animals, фото): на текущей странице портала нет файлов: c.jpg')).toBeTruthy()
@@ -231,6 +229,52 @@ describe('Upload page', () => {
     names = ['a.jpg', 'b.jpg']
     act(() => window.dispatchEvent(new Event('data-changed')))
     expect(await screen.findByRole('button', { name: 'Заполнить' })).toBeTruthy()
+  })
+
+  test('shows the skipped files after a fill with the names in a tooltip and a dash on the file', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'portal_fill_uploaded'
+        ? [{ category: 'People', files: ['a.jpg', 'b.jpg'], status: 'done', steps: [], skipped: ['b.jpg'] }]
+        : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Заполнить'))
+    const line = await screen.findByText('Пропущено в портале: 1')
+    expect(line.getAttribute('title')).toBe('Нет в портале (отправлены на проверку или ещё не появились):\nb.jpg')
+    expect(screen.getAllByRole('img', { name: 'Заполнено в портале' })).toHaveLength(1)
+    expect(screen.getAllByRole('img', { name: 'Нет в портале, пропущен' })).toHaveLength(1)
+  })
+
+  test('marks only the ticked uploaded files as submitted, without asking', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    const uploaded = [
+      { path: '/r/a.jpg', filename: 'a.jpg', status: 'uploaded', size: 2048, error: null },
+      { path: '/r/b.jpg', filename: 'b.jpg', status: 'uploaded', size: 2048, error: null },
+      { path: '/r/c.jpg', filename: 'c.jpg', status: 'pending', size: 2048, error: null },
+      { path: '/r/d.jpg', filename: 'd.jpg', status: 'submitted', size: 2048, error: null },
+    ]
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'upload_queue') return uploaded
+      if (command === 'upload_mark_files_submitted') return { count: 1 }
+      return base?.(command, args)
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    // only uploaded files have a checkbox
+    expect(screen.getAllByRole('checkbox', { name: /^Выбрать / })).toHaveLength(2)
+    expect((button('Отметить выбранные отправленными (0)') as HTMLButtonElement).disabled).toBe(true)
+    await user.click(screen.getByRole('checkbox', { name: 'Выбрать b.jpg' }))
+    await user.click(button('Отметить выбранные отправленными (1)'))
+    expect(await screen.findByText('Отмечено отправленными: 1')).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith('upload_mark_files_submitted', { filenames: ['b.jpg'] })
+    expect(ask).not.toHaveBeenCalled()
+    expect(await screen.findByRole('button', { name: 'Отметить выбранные отправленными (0)' })).toBeTruthy()
   })
 
   test('shows every file and offers only the upload', async () => {

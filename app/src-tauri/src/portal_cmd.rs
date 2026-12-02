@@ -52,6 +52,7 @@ pub struct PortalFillResult {
     status: &'static str,
     steps: Vec<String>,
     error: Option<String>,
+    skipped: Vec<String>,
 }
 
 fn eval_error(error: tauri::Error) -> AppError {
@@ -122,12 +123,18 @@ fn fill_blocking(
                 && state.job_id.as_deref() == Some(job_id.as_str())
                 && state.status == portal::Status::Done
             {
-                return Ok(PortalFillResult { status: "done", steps: state.steps, error: None });
+                return Ok(PortalFillResult {
+                    status: "done",
+                    steps: state.steps,
+                    error: None,
+                    skipped: state.skipped,
+                });
             }
             return Ok(PortalFillResult {
                 status: "error",
                 steps: last_steps,
                 error: Some(portal::CANCELLED.to_string()),
+                skipped: Vec::new(),
             });
         }
         let state = portal::parse_state(&query(window, portal::STATE_CALL)?).map_err(AppError::Check)?;
@@ -139,7 +146,7 @@ fn fill_blocking(
             }
             if state.status.is_final() {
                 let status = if state.status == portal::Status::Done { "done" } else { "error" };
-                return Ok(PortalFillResult { status, steps: state.steps, error: state.error });
+                return Ok(PortalFillResult { status, steps: state.steps, error: state.error, skipped: state.skipped });
             }
         } else {
             foreign_polls += 1;
@@ -149,6 +156,7 @@ fn fill_blocking(
                     status: "error",
                     steps: last_steps,
                     error: Some(portal::FOREIGN_STATE_ERROR.to_string()),
+                    skipped: Vec::new(),
                 });
             }
         }
@@ -161,7 +169,12 @@ fn fill_blocking(
         };
         if let Some(message) = timed_out {
             stop_job(window);
-            return Ok(PortalFillResult { status: "error", steps: last_steps, error: Some(message.to_string()) });
+            return Ok(PortalFillResult {
+                status: "error",
+                steps: last_steps,
+                error: Some(message.to_string()),
+                skipped: Vec::new(),
+            });
         }
     }
 }
@@ -187,6 +200,7 @@ pub async fn portal_fill(
             save,
             job_id: "",
             files: None,
+            skip_missing: false,
         };
         fill_blocking(&app, &window, &options, &AtomicBool::new(false))
     })
@@ -203,6 +217,8 @@ pub struct PortalGroupResult {
     status: &'static str,
     steps: Vec<String>,
     error: Option<String>,
+    /// Names the portal does not list (already submitted), left out of the fill.
+    skipped: Vec<String>,
 }
 
 /// Shared between `portal_fill_uploaded` and `portal_fill_cancel`.
@@ -231,7 +247,7 @@ const RETRY_PAUSE_SECS: u32 = 20;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn error_result(message: impl Into<String>) -> PortalFillResult {
-    PortalFillResult { status: "error", steps: Vec::new(), error: Some(message.into()) }
+    PortalFillResult { status: "error", steps: Vec::new(), error: Some(message.into()), skipped: Vec::new() }
 }
 
 /// Sleeps `seconds`, checking the cancel flag every second; returns false when cancelled.
@@ -348,6 +364,7 @@ pub async fn portal_fill_uploaded(
                         &group.files,
                         "error",
                         Some(portal::CANCELLED),
+                        &[],
                     ),
                 );
                 results.push(PortalGroupResult {
@@ -357,6 +374,7 @@ pub async fn portal_fill_uploaded(
                     status: "error",
                     steps: Vec::new(),
                     error: Some(portal::CANCELLED.to_string()),
+                    skipped: Vec::new(),
                 });
                 break;
             }
@@ -375,6 +393,7 @@ pub async fn portal_fill_uploaded(
                     save,
                     job_id: "",
                     files: Some(&group.files),
+                    skip_missing: true,
                 };
                 fill_group(&app, &window, &options, wait_minutes, cancel)
             };
@@ -387,6 +406,7 @@ pub async fn portal_fill_uploaded(
                     &group.files,
                     result.status,
                     result.error.as_deref(),
+                    &result.skipped,
                 ),
             );
             results.push(PortalGroupResult {
@@ -396,6 +416,7 @@ pub async fn portal_fill_uploaded(
                 status: result.status,
                 steps: result.steps,
                 error: result.error,
+                skipped: result.skipped,
             });
             if failed {
                 break;
@@ -421,8 +442,13 @@ fn log_results(results: &[PortalGroupResult]) {
     let written = backup::protected(&database, || {
         let conn = state::open_db(&database)?;
         for group in results {
-            let (level, message) =
-                portal::log_entry(&group.category, group.files.len(), &group.steps, group.error.as_deref());
+            let (level, message) = portal::log_entry(
+                &group.category,
+                group.files.len(),
+                &group.skipped,
+                &group.steps,
+                group.error.as_deref(),
+            );
             state::log_event(&conn, portal::LOG_COMMAND, &message, level, None)?;
         }
         Ok(())
@@ -434,8 +460,14 @@ fn log_results(results: &[PortalGroupResult]) {
 
 /// Shows the system notification for a finished run; a failure to show it is ignored.
 fn notify_finished(app: &AppHandle, results: &[PortalGroupResult], wait_minutes: u32) {
-    let outcomes: Vec<_> =
-        results.iter().map(|group| GroupOutcome { files: group.files.len(), error: group.error.as_deref() }).collect();
+    let outcomes: Vec<_> = results
+        .iter()
+        .map(|group| GroupOutcome {
+            files: group.files.len(),
+            skipped: group.skipped.len(),
+            error: group.error.as_deref(),
+        })
+        .collect();
     let (title, body) = portal::finish_notification(&outcomes, wait_minutes);
     let notification = app.notification();
     // Desktop platforms always report `Granted`; a failure to show the notification must not fail the run.

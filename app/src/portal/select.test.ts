@@ -119,6 +119,22 @@ describe('selectFiles', () => {
         )
       })
 
+      it('with skipped given, selects the found files and reports the missing ones', async () => {
+        const skipped: string[] = []
+        const ids = await selectFiles(document, ['my photo (2).jpeg', 'gone.jpeg'], [], FAST, new Map(), {}, skipped)
+        expect(ids).toEqual([IDS[1]])
+        expect(skipped).toEqual(['gone.jpeg'])
+        expect(selection()).toEqual([false, true])
+      })
+
+      it('with skipped given, still fails when none is found, naming them', async () => {
+        const skipped: string[] = []
+        await expect(selectFiles(document, ['gone.jpeg', 'also.jpeg'], [], FAST, new Map(), {}, skipped)).rejects.toThrow(
+          /нет файлов.*gone\.jpeg, also\.jpeg/,
+        )
+        expect(skipped).toEqual([])
+      })
+
       it('rejects a name shown by two tiles', async () => {
         names[IDS[1]] = 'sample_one.jpeg'
         await expect(selectFiles(document, ['sample_one.jpeg', 'x.jpeg'], [], FAST)).rejects.toThrow(/нет файлов/)
@@ -159,6 +175,31 @@ describe('selectFiles', () => {
         }
         await selectFiles(document, ['my photo (2).jpeg'], [], FAST)
         expect(clicks).toBe(0)
+      })
+
+      it('fillSelected with skipMissing fills the found files and lists the skipped ones', async () => {
+        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false, jobId: 'job-1' }
+        const select = document.querySelector<HTMLSelectElement>('select[name="category"]')
+        select?.addEventListener('change', () => {
+          const button = document.querySelector('button[data-t="content-tagger-category-select"]')
+          if (button) button.textContent = select.selectedOptions[0]?.text ?? ''
+        })
+        const files = ['my photo (2).jpeg', 'gone.jpeg']
+        const steps: string[] = []
+        const skipped: string[] = []
+        await fillSelected(document, { ...options, files, skipMissing: true }, steps, FAST, new Map(), {}, skipped)
+        expect(selection()).toEqual([false, true])
+        expect(skipped).toEqual(['gone.jpeg'])
+        expect(steps).toContain('пропущено 1: нет в портале')
+        // without skipMissing the same request fails as before
+        await expect(fillSelected(document, { ...options, files }, [], FAST)).rejects.toThrow(/нет файлов/)
+      })
+
+      it('fillSelected with skipMissing fails when no wanted file is found', async () => {
+        const options: FillOptions = { category: 'People', generativeAi: false, fictional: false, save: false, jobId: 'job-1' }
+        await expect(
+          fillSelected(document, { ...options, files: ['gone.jpeg'], skipMissing: true }, [], FAST, new Map(), {}, []),
+        ).rejects.toThrow(/нет файлов.*gone\.jpeg/)
       })
 
       it('is used by fillSelected only when files are given', async () => {

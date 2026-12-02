@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { PrepareReport, QueueFile } from './api'
-import { errorsWord, prepareTrouble, progressText, rowsFromQueue, sortedRows, summaryText, totalsOf, uploadHint } from './upload'
+import { errorsWord, prepareTrouble, progressText, rowsFromQueue, sortedRows, skippedText, stillUploaded, summaryText, totalsOf, uploadHint } from './upload'
 
 const file = (filename: string, status: string, size = 100, error: string | null = null): QueueFile => ({
   path: `/r/${filename}`,
@@ -90,5 +90,16 @@ describe('prepare trouble', () => {
 
   test('says so when preparation was paused', () => {
     expect(prepareTrouble(report({ stopped: true, prepared: 1 }))).toContain('приостановлена')
+  })
+})
+
+describe('skippedText and stillUploaded', () => {
+  test('counts the skipped files and is empty for none', () => {
+    expect(skippedText([])).toBe('')
+    expect(skippedText(['a.jpg', 'b.jpg'])).toBe('Пропущено в портале: 2')
+  })
+
+  test('keeps only selected names that are still uploaded, in list order', () => {
+    expect(stillUploaded(new Set(['b.jpg', 'gone.jpg', 'a.jpg']), ['a.jpg', 'b.jpg', 'c.jpg'])).toEqual(['a.jpg', 'b.jpg'])
   })
 })
