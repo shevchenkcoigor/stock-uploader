@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
 import { Segmented } from '../components/form'
 import { ListIcon, TilesIcon } from '../components/icons'
-import { filesApi } from '../lib/api'
+import { openFile } from '../components/useFileMenu'
 import { EDITABLE_STATUSES, FILTER_ALL, RECAPTIONABLE, modelTitle } from '../lib/describe'
 import { viewOf } from '../lib/status'
 import { BulkBar } from './describe/BulkBar'
@@ -67,7 +67,8 @@ export function DescribePage({ active }: PageProps) {
     listRef.current?.querySelector('[aria-selected="true"], [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [openName, state.page, view])
 
-  const open = (path: string) => void filesApi.open(path).catch(() => undefined)
+  const fail = (reason: string) => state.say(reason, true)
+  const open = (path: string) => openFile(path, fail)
 
   return (
     <div className="flex h-full gap-4 p-6">
@@ -159,6 +160,7 @@ export function DescribePage({ active }: PageProps) {
               onSave={(...args) => void actions.save(...args)}
               onStatus={(filename, status) => void actions.moveFiles([filename], status)}
               onOpen={open}
+              onError={fail}
             />
           ) : (
             <TilesGrid
@@ -169,6 +171,7 @@ export function DescribePage({ active }: PageProps) {
               onSelect={state.select}
               onToggleMark={state.toggleMark}
               onOpen={open}
+              onError={fail}
             />
           )}
           {visible.length === 0 && (

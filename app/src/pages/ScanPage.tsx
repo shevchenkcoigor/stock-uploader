@@ -5,6 +5,7 @@ import { Button } from '../components/form'
 import { Pager } from '../components/Pager'
 import { StatusChip } from '../components/StatusChip'
 import { Thumb } from '../components/Thumb'
+import { useFileMenu } from '../components/useFileMenu'
 import { filesApi, prefsApi, scanApi, type ProblemFile, type ScanProgress } from '../lib/api'
 import { formatCount, humanizeReason, parseLastScan, shortPath } from '../lib/format'
 import { viewOf } from '../lib/status'
@@ -67,6 +68,7 @@ export function ScanPage({ active, navigate }: PageProps) {
   const [progress, setProgress] = useState<ScanProgress | null>(null)
   const [counts, setCounts] = useState<Counts>(NO_COUNTS)
   const [message, setMessage] = useState('')
+  const fileMenu = useFileMenu(setMessage)
   const [summary, setSummary] = useState('')
   const [problems, setProblems] = useState<ProblemFile[]>([])
   const [sort, setSort] = useState<{ field: SortField; descending: boolean }>({ field: 'status', descending: false })
@@ -237,7 +239,7 @@ export function ScanPage({ active, navigate }: PageProps) {
           </thead>
           <tbody>
             {shown.map((row) => (
-              <tr key={row.path} className="group border-t border-line" onDoubleClick={() => void filesApi.open(row.path).catch((reason) => setMessage(String(reason)))}>
+              <tr key={row.path} className="group select-none border-t border-line" onContextMenu={fileMenu.open(row.path)} onDoubleClick={() => void filesApi.open(row.path).catch((reason) => setMessage(String(reason)))}>
                 <td className="py-1.5 pr-3">
                   <div className="flex items-center gap-3">
                     <Thumb key={row.path} path={row.path} badge={row.status === 'review' ? 'bg-warning' : undefined} />
@@ -246,6 +248,7 @@ export function ScanPage({ active, navigate }: PageProps) {
                     </span>
                     <button
                       type="button"
+                      onDoubleClick={(event) => event.stopPropagation()}
                       onClick={() => void filesApi.reveal(row.path).catch((reason) => setMessage(String(reason)))}
                       className="shrink-0 rounded px-1.5 text-xs text-ink-muted opacity-0 outline-none hover:text-ink focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent group-hover:opacity-100"
                     >
@@ -263,6 +266,7 @@ export function ScanPage({ active, navigate }: PageProps) {
             ))}
           </tbody>
         </table>
+        {fileMenu.menu}
         {problems.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">Проблемных файлов нет</p>}
         <div className="mt-3">
           <Pager total={ordered.length} pageSize={PROBLEMS_PAGE_SIZE} page={shownPage} onPage={setPage} />
