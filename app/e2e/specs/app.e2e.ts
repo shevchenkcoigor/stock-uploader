@@ -54,7 +54,6 @@ async function answerNextDialog(answer: 'Yes' | 'Принять ключ' | 'Н�
   }, answer)
 }
 
-const agreeToNextDialog = () => answerNextDialog('Yes')
 const acceptNextKey = () => answerNextDialog('Принять ключ')
 
 /** What the last answered dialog asked, as the window sent it to Rust. */
@@ -164,7 +163,7 @@ describe('the app window', () => {
     await expect(panel().$('button=След →')).toBeDisabled()
 
     await openPage('3. Загрузка')
-    for (const text of ['Повторить ошибки', 'Пауза', 'Загрузить', 'Отметить отправленным']) {
+    for (const text of ['Повторить ошибки', 'Пауза', 'Загрузить']) {
       await expect(button(text)).toBeDisabled()
     }
     await screenshot('upload-empty')
@@ -241,7 +240,7 @@ describe('the app window', () => {
   it('offers the upload once files are described, but not «submitted»', async () => {
     await openPage('3. Загрузка')
     await expect(button('Загрузить')).toBeEnabled()
-    await expect(button('Отметить отправленным')).toBeDisabled()
+    await expect($('input[aria-label="Отметить все"]')).toBeDisabled()
     await expect(button('Пауза')).toBeDisabled()
     await screenshot('upload-ready')
   })
@@ -308,7 +307,7 @@ describe('the app window', () => {
     expect(await dialogText()).toContain(`Получен: ${server.fingerprint}`)
     expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
     await expect(button('Пауза')).toBeEnabled()
-    for (const text of ['Повторить ошибки', 'Загрузить', 'Отметить отправленным']) {
+    for (const text of ['Повторить ошибки', 'Загрузить']) {
       await expect(button(text)).toBeDisabled()
     }
     await screenshot('upload-running')
@@ -348,7 +347,7 @@ describe('the app window', () => {
       for (const keyword of file.keywords) expect(text).toContain(`<rdf:li>${keyword}</rdf:li>`)
     }
     await expect(button('Загрузить')).toBeDisabled()
-    await expect(button('Отметить отправленным')).toBeEnabled()
+    await expect($('input[aria-label="Отметить все"]')).toBeEnabled()
     await screenshot('upload-done')
   })
 
@@ -364,11 +363,11 @@ describe('the app window', () => {
   })
 
   it('marks the uploaded files as submitted', async () => {
-    await agreeToNextDialog()
-    await button('Отметить отправленным').click()
+    await $('input[aria-label="Отметить все"]').click()
+    await button('Отметить выбранные отправленными (2)').click()
     await expectText('Отмечено отправленными: 2')
     expect(statuses()).toEqual(['submitted', 'submitted'])
-    await expect(button('Отметить отправленным')).toBeDisabled()
+    await expect($('input[aria-label="Отметить все"]')).toBeDisabled()
     await expect(button('Загрузить')).toBeDisabled()
     await screenshot('upload-submitted')
   })

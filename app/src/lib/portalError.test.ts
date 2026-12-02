@@ -1,0 +1,57 @@
+import { describe, expect, test } from 'vitest'
+import { collapseIssues, hasRealErrors, issuesSummary, portalReason } from './portalError'
+
+describe('portalReason', () => {
+  test('known errors get a short reason, the full text stays', () => {
+    expect(portalReason('на текущей странице портала нет файлов: c.jpg').text).toBe('не найден на странице портала')
+    expect(portalReason('на текущей странице портала нет файлов: c.jpg', 30).text).toBe('не найден за 30 мин')
+    expect(portalReason('не та страница портала, не найдено: a').text).toBe('не та страница портала')
+    const cases: Array<[string, string]> = [
+      ['категория не установилась: select=1, кнопка «x»', 'категория не установилась'],
+      ['нет выбора категории', 'категория не установилась'],
+      ['категории «Food» нет в списке портала', 'категории нет в списке портала'],
+      ['тип файла не установился: в портале «Фото»', 'тип файла не установился'],
+      ['нет выбора типа файла', 'тип файла не установился'],
+      ['типа файла «Видео» нет в списке портала', 'типа файла нет в списке портала'],
+      ['после Save work портал показывает другое. x', 'после Save work значения изменились'],
+      ['Save work не завершилась: кнопка осталась активной', 'Save work не завершилась'],
+      ['страница вернула состояние другой задачи', 'портал ответил на другую задачу'],
+      ['у файлов нет категории, они не отправлены', 'у файлов нет категории'],
+      ['в портале не выбран ни один файл', 'в портале не выбраны файлы'],
+      ['не удалось перезагрузить страницу портала', 'не удалось перезагрузить страницу портала'],
+    ]
+    for (const [error, text] of cases) expect(portalReason(error).text).toBe(text)
+    expect(portalReason('Save work не завершилась').full).toBe('Save work не завершилась')
+  })
+  test('cancelled and unchecked are not errors', () => {
+    expect(portalReason('отменено').kind).toBe('cancelled')
+    expect(portalReason('не проверено: прогон остановлен').kind).toBe('unchecked')
+    expect(portalReason('что-то странное').kind).toBe('error')
+  })
+  test('unknown text shows the first line', () => {
+    const reason = portalReason('первая строка\nвторая')
+    expect(reason.text).toBe('первая строка')
+    expect(reason.full).toBe('первая строка\nвторая')
+  })
+  test('an empty error is a bare error', () => {
+    expect(portalReason(null).text).toBe('ошибка')
+  })
+})
+
+describe('issues', () => {
+  const issue = (category: string, error: string) => ({ category, contentType: 'photo' as const, error })
+  const issues = [issue('A', 'отменено'), issue('B', 'отменено'), issue('C', 'не та страница портала')]
+  test('identical errors collapse with a count and group names', () => {
+    const rows = collapseIssues(issues)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ count: 2, groups: ['A (фото)', 'B (фото)'], fulls: ['отменено'] })
+    const many = collapseIssues(['a', 'b', 'c', 'd', 'a'].map((x) => issue('A', `неизвестно\n${x}`)))
+    expect(many[0]?.fulls).toEqual(['неизвестно\na', 'неизвестно\nb', 'неизвестно\nc'])
+  })
+  test('the summary counts real errors and the unfinished apart', () => {
+    expect(issuesSummary(issues)).toBe('Ошибок: 1 группа · не завершено: 2 группы')
+    expect(issuesSummary([issue('A', 'отменено')])).toBe('Не завершено: 1 группа')
+    expect(hasRealErrors([issue('A', 'отменено')])).toBe(false)
+    expect(hasRealErrors(issues)).toBe(true)
+  })
+})

@@ -1,28 +1,28 @@
 import { listen } from '@tauri-apps/api/event'
-import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
+import { ProgressBar } from '../components/ProgressBar'
 import { openFile, useFileMenu } from '../components/useFileMenu'
 import { Thumb } from '../components/Thumb'
 import {
   uploadApi,
   type PortalGroupEvent,
-  type PortalGroupResult,
   type PrepareProgress,
   type QueueFile,
   type UploadProgress,
   type UploadReport,
 } from '../lib/api'
-import { contentTypeName } from '../lib/contentTypes'
 import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
+import { collapseIssues, hasRealErrors, issuesSummary, portalReason, type FillIssue } from '../lib/portalError'
 import {
   STATE_VIEWS,
   fractionOf,
   prepareTrouble,
   progressText,
   rowsFromQueue,
+  selectionState,
   skippedText,
   sortedRows,
   stillUploaded,
@@ -37,7 +37,6 @@ import type { PageProps } from './pages'
 const PAGE_SIZE = 20
 const THUMB_SIDE = 40
 const ROW_PADDING = 12
-const PERCENT = 100
 const KEYCHAIN_NOTICE =
   'Подключаюсь к SFTP. Сейчас macOS может попросить пароль от Mac: так приложение получает сохранённый SFTP-пароль. Выберите «Всегда разрешать».'
 const COLUMNS: ReadonlyArray<{ field: UploadSort; title: string; width?: string }> = [
@@ -48,15 +47,6 @@ const COLUMNS: ReadonlyArray<{ field: UploadSort; title: string; width?: string 
 ]
 const secondary =
   'h-8 rounded-md border border-line-strong bg-surface px-3 text-sm outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50'
-
-function Bar({ fraction, label }: { fraction: number; label: string }) {
-  const percent = Math.round(fraction * PERCENT)
-  return (
-    <div className="h-2 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-label={label} aria-valuenow={percent}>
-      <div className="h-full bg-accent" style={{ width: `${percent}%` }} />
-    </div>
-  )
-}
 
 const SKIPPED_HINT = 'Нет в портале (отправлены на проверку или ещё не появились)'
 
@@ -72,9 +62,6 @@ function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'fi
   for (const file of group.files) next.set(file, { status: group.status, error: group.error, skipped: skipped.has(file) })
   return next
 }
-
-const errorLine = (group: PortalGroupResult): string =>
-  `ОШИБКА${group.category ? ` (${group.category}, ${contentTypeName(group.contentType).toLowerCase()})` : ''}: ${group.error ?? ''}`
 
 /** Icon plus a short label for the file's portal fill; nothing when the file was not part of a fill. */
 function FillMark({ state }: { state: FileFill | undefined }) {
@@ -119,14 +106,23 @@ function FillMark({ state }: { state: FileFill | undefined }) {
       </span>
     )
   } else {
-    text = 'ошибка'
-    hint = state.error ?? 'Ошибка'
-    tone = 'text-danger'
-    icon = (
-      <span role="img" aria-label="Ошибка заполнения" className="shrink-0">
-        ✗
-      </span>
-    )
+    const reason = portalReason(state.error, PORTAL_WAIT_MINUTES)
+    text = reason.text
+    hint = reason.full || 'Ошибка'
+    if (reason.kind === 'error') {
+      tone = 'text-danger'
+      icon = (
+        <span role="img" aria-label="Ошибка заполнения" className="shrink-0">
+          ✗
+        </span>
+      )
+    } else {
+      icon = (
+        <span role="img" aria-label={reason.kind === 'cancelled' ? 'Заполнение отменено' : 'Не проверено'} className="shrink-0">
+          –
+        </span>
+      )
+    }
   }
   return (
     <span title={hint} className={`inline-flex min-w-0 items-center gap-1.5 ${tone}`}>
@@ -152,7 +148,10 @@ export function UploadPage({ active }: PageProps) {
   const [filling, setFilling] = useState(false)
   // portal fill state per file (flat SFTP name): spinner, tick or cross
   const [fileFill, setFileFill] = useState<Map<string, FileFill>>(new Map())
-  const [fillErrors, setFillErrors] = useState<string[]>([])
+  const [fillErrors, setFillErrors] = useState<FillIssue[]>([])
+  const [errorsOpen, setErrorsOpen] = useState(false)
+  // a new run lets the bars start from zero again; within a run they never go back
+  const [runId, setRunId] = useState(0)
   // uploaded files ticked in the list, to be marked submitted one by one
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [fillEmpty, setFillEmpty] = useState(false)
@@ -213,6 +212,7 @@ export function UploadPage({ active }: PageProps) {
     if (running) return
     pauseRequested.current = false
     setRunning(true)
+    setRunId((id) => id + 1)
     setCurrent(null)
     try {
       say('Готовлю файлы: вшиваю название и ключевые слова…')
@@ -270,16 +270,17 @@ export function UploadPage({ active }: PageProps) {
     setFillRun({ total: uploadedNames.length, signature: uploadedSignature })
     setFileFill(new Map())
     setFillErrors([])
+    setErrorsOpen(false)
     setFillEmpty(false)
     setWaitStatus('')
     try {
       const groups = await uploadApi.fillPortalUploaded({ ...fill, save: true, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
       // the final result settles every file, also when an event was missed
       setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
-      setFillErrors(groups.filter((group) => group.status === 'error').map(errorLine))
+      setFillErrors(groups.filter((group) => group.status === 'error').map(({ category, contentType, error }) => ({ category, contentType, error })))
       setFillEmpty(groups.length === 0)
     } catch (reason) {
-      setFillErrors([`ОШИБКА: ${String(reason)}`])
+      setFillErrors([{ category: '', contentType: 'photo', error: String(reason) }])
     } finally {
       setFilling(false)
       setWaitStatus('')
@@ -289,24 +290,6 @@ export function UploadPage({ active }: PageProps) {
   const pause = () => {
     pauseRequested.current = true
     void uploadApi.pause()
-  }
-
-  const markSubmitted = async () => {
-    const agreed = await ask(
-      'Вы уже выбрали категории в портале и отправили загруженные файлы на проверку?\nВсе файлы со статусом «На SFTP» будут помечены как отправленные.',
-      { title: 'Отметить отправленным', kind: 'warning' },
-    )
-    if (!agreed) return
-    setRunning(true)
-    try {
-      const report = await uploadApi.markSubmitted()
-      say(`Отмечено отправленными: ${report.count}`, report.count === 0)
-    } catch (reason) {
-      say(`ОШИБКА: ${reason}`, true)
-    } finally {
-      setRunning(false)
-      window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
-    }
   }
 
   const markChosen = async () => {
@@ -324,6 +307,9 @@ export function UploadPage({ active }: PageProps) {
       window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
     }
   }
+
+  const markable = selectionState(chosen.length, uploadedNames.length)
+  const toggleAll = () => setSelected(markable === 'all' ? new Set() : new Set(uploadedNames))
 
   const toggleChosen = (name: string, on: boolean) =>
     setSelected((now) => {
@@ -376,15 +362,6 @@ export function UploadPage({ active }: PageProps) {
             <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
               Открыть портал
             </button>
-            <button
-              type="button"
-              className={secondary}
-              disabled={running || totals.uploaded === 0}
-              title="Когда категории выбраны в портале и загруженные файлы отправлены на проверку"
-              onClick={() => void markSubmitted()}
-            >
-              Отметить отправленным
-            </button>
           </div>
         </div>
 
@@ -423,14 +400,37 @@ export function UploadPage({ active }: PageProps) {
           </p>
         )}
         {!filling && fillErrors.length > 0 && (
-          <p aria-live="polite" className="select-text break-words text-xs text-danger">
-            {fillErrors.join(' · ')}
-          </p>
+          <div aria-live="polite" className="flex flex-col gap-1 text-xs">
+            <div className="flex items-center gap-2">
+              <span className={hasRealErrors(fillErrors) ? 'text-danger' : 'text-ink-muted'}>{issuesSummary(fillErrors)}</span>
+              <button
+                type="button"
+                aria-expanded={errorsOpen}
+                onClick={() => setErrorsOpen((now) => !now)}
+                className="text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {errorsOpen ? 'Скрыть' : 'Показать'}
+              </button>
+            </div>
+            {errorsOpen && (
+              <ul className="max-h-32 select-text overflow-y-auto rounded-md bg-sunken px-3 py-2">
+                {collapseIssues(fillErrors, PORTAL_WAIT_MINUTES).map((row) => (
+                  <li key={`${row.reason.kind}|${row.reason.text}`} title={row.fulls.join('\n')} className="break-words">
+                    <span className={row.reason.kind === 'error' ? 'text-danger' : 'text-ink-muted'}>
+                      {row.reason.text}
+                      {row.count > 1 ? ` ×${row.count}` : ''}
+                    </span>
+                    {row.groups.length > 0 && <span className="text-ink-muted">{`: ${row.groups.join(', ')}`}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
 
         <div className="flex items-center gap-3">
           <div className="flex-1">
-            <Bar fraction={fractionOf(totals)} label="Общий прогресс" />
+            <ProgressBar fraction={fractionOf(totals)} label="Общий прогресс" runKey={runId} />
           </div>
           <span className="text-sm text-ink-muted">{ordered.length > 0 ? progressText(totals) : ''}</span>
         </div>
@@ -463,10 +463,26 @@ export function UploadPage({ active }: PageProps) {
                     className="border-b border-line px-2 py-2 font-medium"
                     aria-sort={sort.field === field ? (sort.descending ? 'descending' : 'ascending') : 'none'}
                   >
-                    <button type="button" onClick={() => sortBy(field)} className="outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">
-                      {title}
-                      {sort.field === field ? (sort.descending ? ' ▼' : ' ▲') : ''}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {field === 'name' && (
+                        <input
+                          type="checkbox"
+                          aria-label="Отметить все"
+                          title="Отметить все файлы со статусом «На SFTP»"
+                          checked={markable === 'all'}
+                          ref={(box) => {
+                            if (box) box.indeterminate = markable === 'some'
+                          }}
+                          disabled={running || filling || uploadedNames.length === 0}
+                          onChange={toggleAll}
+                          className="size-4 accent-accent"
+                        />
+                      )}
+                      <button type="button" onClick={() => sortBy(field)} className="text-left outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">
+                        {title}
+                        {sort.field === field ? (sort.descending ? ' ▼' : ' ▲') : ''}
+                      </button>
+                    </div>
                   </th>
                 ))}
                 <th className="border-b border-line px-2 py-2 font-medium">Портал</th>
@@ -489,12 +505,13 @@ export function UploadPage({ active }: PageProps) {
                           <input
                             type="checkbox"
                             aria-label={`Выбрать ${row.filename}`}
+                            className="size-4 shrink-0 accent-accent"
                             checked={selected.has(row.filename)}
                             disabled={running || filling}
                             onChange={(event) => toggleChosen(row.filename, event.target.checked)}
                           />
                         ) : (
-                          <span aria-hidden className="inline-block w-[13px] shrink-0" />
+                          <span aria-hidden className="inline-block size-4 shrink-0" />
                         )}
                         <Thumb key={row.path} path={row.path} side={THUMB_SIDE} />
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path}>
@@ -504,7 +521,7 @@ export function UploadPage({ active }: PageProps) {
                     </td>
                     <td className="px-2 text-ink-muted">{formatSize(row.size)}</td>
                     <td className="px-2 pr-4">
-                      <Bar fraction={row.progress} label={`Прогресс ${row.filename}`} />
+                      <ProgressBar fraction={row.progress} label={`Прогресс ${row.filename}`} runKey={runId} />
                     </td>
                     <td className="px-2">
                       <span className="inline-flex items-center gap-2">
@@ -524,13 +541,6 @@ export function UploadPage({ active }: PageProps) {
         </div>
 
         <Pager total={ordered.length} pageSize={PAGE_SIZE} page={shownPage} onPage={setPage} />
-        {!waiting && totals.uploaded > 0 && !running && (
-          <p className="rounded-md bg-sunken px-3 py-2 text-sm">
-            Все файлы на SFTP. Название и ключевые слова уже вшиты в файлы. Дальше в портале Adobe Stock: Uploaded Files →
-            категория, «Created using generative AI tools» для всех файлов и «People and Property are fictional» там, где есть
-            люди; отправьте на проверку и нажмите «Отметить отправленным».
-          </p>
-        )}
         <div className="flex items-center gap-3">
           <p
             aria-live="polite"

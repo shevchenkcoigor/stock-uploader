@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { PrepareReport, QueueFile } from './api'
-import { errorsWord, prepareTrouble, progressText, rowsFromQueue, sortedRows, skippedText, stillUploaded, summaryText, totalsOf, uploadHint } from './upload'
+import { errorsWord, prepareTrouble, progressText, rowsFromQueue, sortedRows, selectionState, skippedText, stillUploaded, summaryText, totalsOf, uploadHint } from './upload'
 
 const file = (filename: string, status: string, size = 100, error: string | null = null): QueueFile => ({
   path: `/r/${filename}`,
@@ -101,5 +101,14 @@ describe('skippedText and stillUploaded', () => {
 
   test('keeps only selected names that are still uploaded, in list order', () => {
     expect(stillUploaded(new Set(['b.jpg', 'gone.jpg', 'a.jpg']), ['a.jpg', 'b.jpg', 'c.jpg'])).toEqual(['a.jpg', 'b.jpg'])
+  })
+})
+
+describe('selectionState', () => {
+  test('none, some and all ticked', () => {
+    expect(selectionState(0, 0)).toBe('none')
+    expect(selectionState(0, 3)).toBe('none')
+    expect(selectionState(1, 3)).toBe('some')
+    expect(selectionState(3, 3)).toBe('all')
   })
 })

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
+import { ProgressBar } from '../components/ProgressBar'
 import { Segmented } from '../components/form'
 import { ListIcon, TilesIcon } from '../components/icons'
 import { openFile } from '../components/useFileMenu'
@@ -12,6 +13,8 @@ import { TilesGrid } from './describe/TilesGrid'
 import { useCaption } from './describe/useCaption'
 import { THUMB_SIDES, useDescribe, type ThumbSize, type ViewMode } from './describe/useDescribe'
 import type { PageProps } from './pages'
+
+const PERCENT = 100
 
 const VIEWS: ReadonlyArray<{ value: ViewMode; label: ReactNode; title: string }> = [
   { value: 'list', label: <ListIcon />, title: 'Список' },
@@ -181,9 +184,7 @@ export function DescribePage({ active }: PageProps) {
 
         {caption.running && (
           <div className="flex items-center gap-3">
-            <div className="h-2 flex-1 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={caption.percent ?? undefined}>
-              <div className="h-full bg-accent transition-[width]" style={{ width: `${caption.percent ?? 0}%` }} />
-            </div>
+            <ProgressBar className="flex-1" fraction={caption.percent === null ? null : caption.percent / PERCENT} label="Подпись через Claude" indeterminate />
             <span className="text-xs text-ink-muted">{caption.progress?.message ?? 'Подписываю…'}</span>
           </div>
         )}
