@@ -6,6 +6,7 @@ import { Thumb } from '../components/Thumb'
 import {
   filesApi,
   uploadApi,
+  type PortalGroupEvent,
   type PortalGroupResult,
   type PrepareProgress,
   type QueueFile,
@@ -54,6 +55,48 @@ function Bar({ fraction, label }: { fraction: number; label: string }) {
   )
 }
 
+/** How long the portal fill waits for the uploaded files to appear in the portal. */
+export const PORTAL_WAIT_MINUTES = 30
+
+type FileFill = { status: PortalGroupEvent['status']; error?: string | null }
+
+/** Applies a group's status to each of its files, returning a new map. */
+function withGroup(now: Map<string, FileFill>, group: Pick<PortalGroupEvent, 'files' | 'status' | 'error'>): Map<string, FileFill> {
+  const next = new Map(now)
+  for (const file of group.files) next.set(file, { status: group.status, error: group.error })
+  return next
+}
+
+const errorLine = (group: PortalGroupResult): string =>
+  `ОШИБКА${group.category ? ` (${group.category})` : ''}: ${group.error ?? ''}`
+
+/** Spinner while the file's group runs, a tick when filled, a cross with the error as its tooltip. */
+function FillMark({ state }: { state: FileFill | undefined }) {
+  if (!state) return null
+  if (state.status === 'running') {
+    return (
+      <span
+        role="status"
+        aria-label="Заполняется в портале"
+        title="Заполняется в портале"
+        className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-accent"
+      />
+    )
+  }
+  if (state.status === 'done') {
+    return (
+      <span role="img" aria-label="Заполнено в портале" title="Заполнено в портале" className="shrink-0 text-success">
+        ✓
+      </span>
+    )
+  }
+  return (
+    <span role="img" aria-label="Ошибка заполнения" title={state.error ?? 'Ошибка'} className="shrink-0 text-danger">
+      ✗
+    </span>
+  )
+}
+
 export function UploadPage({ active }: PageProps) {
   const [files, setFiles] = useState<QueueFile[]>([])
   const [running, setRunning] = useState(false)
@@ -66,9 +109,14 @@ export function UploadPage({ active }: PageProps) {
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
   const [page, setPage] = useState(0)
   const [fill, setFill] = useState({ generativeAi: true, fictional: true, save: false })
+  const [waitStatus, setWaitStatus] = useState('')
   const [filling, setFilling] = useState(false)
-  const [fillSteps, setFillSteps] = useState<string[]>([])
-  const [fillResult, setFillResult] = useState<PortalGroupResult[] | null>(null)
+  // portal fill state per file (flat SFTP name): spinner, tick or cross
+  const [fileFill, setFileFill] = useState<Map<string, FileFill>>(new Map())
+  const [fillErrors, setFillErrors] = useState<string[]>([])
+  const [fillEmpty, setFillEmpty] = useState(false)
+  // what the last run was for: how many uploaded files and which, so the counter drops when the list changes
+  const [fillRun, setFillRun] = useState<{ total: number; signature: string } | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
 
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
@@ -89,7 +137,14 @@ export function UploadPage({ active }: PageProps) {
     if (active && !running) loadQueue()
   }, [active, running, loadQueue])
   useEffect(() => {
-    const unlisten = listen<string[]>('portal-progress', ({ payload }) => setFillSteps(payload))
+    const unlisten = listen<PortalGroupEvent>('portal-group', ({ payload }) => {
+      setFileFill((now) => withGroup(now, payload))
+    })
+    return () => void unlisten.then((stop) => stop())
+  }, [])
+
+  useEffect(() => {
+    const unlisten = listen<string>('portal-wait', ({ payload }) => setWaitStatus(payload))
     return () => void unlisten.then((stop) => stop())
   }, [])
 
@@ -154,17 +209,33 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
+  const uploadedNames = useMemo(() => files.filter((file) => file.status === 'uploaded').map((file) => file.filename), [files])
+  const uploadedSignature = uploadedNames.join('\n')
+  const filledCount = useMemo(() => Array.from(fileFill.values()).filter((state) => state.status === 'done').length, [fileFill])
+  const fillLabel =
+    fillRun && (filling || fillRun.signature === uploadedSignature)
+      ? `Заполнено ${filledCount} из ${fillRun.total}`
+      : 'Заполнить'
+
   // the portal window does the work; this only asks for it and shows what came back
   const fillPortal = async () => {
     setFilling(true)
-    setFillResult(null)
-    setFillSteps([])
+    setFillRun({ total: uploadedNames.length, signature: uploadedSignature })
+    setFileFill(new Map())
+    setFillErrors([])
+    setFillEmpty(false)
+    setWaitStatus('')
     try {
-      setFillResult(await uploadApi.fillPortalUploaded({ ...fill, fictional: fill.generativeAi && fill.fictional }))
+      const groups = await uploadApi.fillPortalUploaded({ ...fill, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
+      // the final result settles every file, also when an event was missed
+      setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
+      setFillErrors(groups.filter((group) => group.status === 'error').map(errorLine))
+      setFillEmpty(groups.length === 0)
     } catch (reason) {
-      setFillResult([{ category: '', files: [], status: 'error', steps: [], error: String(reason) }])
+      setFillErrors([`ОШИБКА: ${String(reason)}`])
     } finally {
       setFilling(false)
+      setWaitStatus('')
     }
   }
 
@@ -242,44 +313,44 @@ export function UploadPage({ active }: PageProps) {
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="font-medium">Категории в портале</span>
-          <label className="flex items-center gap-1">
-            <input type="checkbox" checked={fill.generativeAi} onChange={(event) => setFill({ ...fill, generativeAi: event.target.checked })} />
-            Generative AI
-          </label>
-          <label className="flex items-center gap-1">
-            <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
-            Люди и объекты вымышлены
-          </label>
-          <label
-            className="flex items-center gap-1"
-            title="Нажатие Save work ещё не проверено на настоящем портале"
-          >
-            <input type="checkbox" checked={fill.save} onChange={(event) => setFill({ ...fill, save: event.target.checked })} />
-            Сохранять (Save work) после каждой группы
-          </label>
-          {fill.save && <span className="text-xs text-ink-muted">Save work ещё не проверена на настоящем портале</span>}
-          <button type="button" className={secondary} disabled={filling} title="Заполнит в открытом портале все загруженные файлы по их категориям, без отправки на проверку" onClick={() => void fillPortal()}>
-            {filling ? 'Заполняю…' : 'Заполнить'}
-          </button>
+        <div className="flex flex-col gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="font-medium">Портал</span>
+            <label className="flex items-center gap-1" title="Отметить «Created using generative AI tools» у каждой группы">
+              <input type="checkbox" checked={fill.generativeAi} onChange={(event) => setFill({ ...fill, generativeAi: event.target.checked })} />
+              Generative AI
+            </label>
+            <label className="flex items-center gap-1" title="Отметить «People and Property are fictional»; нужен Generative AI">
+              <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
+              Вымышленные люди и объекты
+            </label>
+            <label className="flex items-center gap-1" title="Нажать Save work после каждой группы. Сохранение ещё не проверено на настоящем портале.">
+              <input type="checkbox" checked={fill.save} onChange={(event) => setFill({ ...fill, save: event.target.checked })} />
+              Save work после группы
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" className={secondary} disabled={filling} title="Заполнит в открытом портале все загруженные файлы по их категориям, без отправки на проверку" onClick={() => void fillPortal()}>
+              {fillLabel}
+            </button>
+            {filling && (
+              <button type="button" className={secondary} onClick={() => void uploadApi.cancelPortalFill()}>
+                Отмена
+              </button>
+            )}
+          </div>
+          {fill.save && <p className="text-xs text-ink-muted">Save work ещё не проверена на настоящем портале.</p>}
         </div>
-        {filling && fillSteps.length > 0 && (
+        {filling && waitStatus && (
           <p aria-live="polite" className="select-text break-words text-xs text-ink-muted">
-            {fillSteps.join(' · ')}
+            {waitStatus}
           </p>
         )}
-        {!filling && fillResult && (
-          <ul aria-live="polite" className="flex flex-col gap-1 text-xs">
-            {fillResult.length === 0 && <li className="text-ink-muted">нет загруженных файлов</li>}
-            {fillResult.map((group, index) => (
-              <li key={`${group.category}-${index}`} className={`select-text break-words ${group.status === 'error' ? 'text-danger' : 'text-ink-muted'}`}>
-                {group.category ? `${group.category} (файлов: ${group.files.length}): ` : ''}
-                {group.status === 'error' ? `ОШИБКА: ${group.error ?? ''} ` : ''}
-                {group.steps.join(' · ')}
-              </li>
-            ))}
-          </ul>
+        {!filling && fillEmpty && <p className="text-xs text-ink-muted">нет загруженных файлов</p>}
+        {!filling && fillErrors.length > 0 && (
+          <p aria-live="polite" className="select-text break-words text-xs text-danger">
+            {fillErrors.join(' · ')}
+          </p>
         )}
 
         <div className="flex items-center gap-3">
@@ -323,6 +394,7 @@ export function UploadPage({ active }: PageProps) {
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.path} onDoubleClick={() => open(row.path)}>
                           {row.filename}
                         </span>
+                        <FillMark state={fileFill.get(row.filename)} />
                       </div>
                     </td>
                     <td className="px-2 text-ink-muted">{formatSize(row.size)}</td>

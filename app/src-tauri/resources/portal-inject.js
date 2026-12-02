@@ -20,6 +20,7 @@ var StockPortalBundle = (function(exports) {
 	/** Thumbnail file names look like `220_F_<file id>_<hash>.jpg`. */
 	var THUMBNAIL_ID = /\/\d+_F_(\d+)_[^/?]+\.jpg(?:\?|$)/;
 	var FILE_IDS_TEXT = /^File ID\(s\):\s*(\d+(?:\s*,\s*\d+)*)\s*-\s*Original name\(s\):\s*(.+)$/;
+	var FOOTER_IDS_TEXT = /^File ID\(s\):\s*(\d+(?:\s*,\s*\d+)*)/;
 	function tileOf(element) {
 		const src = element.querySelector(SELECTORS.thumbnail)?.getAttribute("src") ?? "";
 		const fileId = THUMBNAIL_ID.exec(src)?.[1];
@@ -63,6 +64,15 @@ var StockPortalBundle = (function(exports) {
 			originalNames,
 			unverifiedList: true
 		};
+	}
+	/**
+	* File ids the side panel footer lists, whatever the names look like; null when the footer shows none.
+	* Only the ids are read, so this works for several files without pairing them with names.
+	*/
+	function footerFileIds(doc) {
+		const text = doc.querySelector(SELECTORS.fileIds)?.textContent?.trim() ?? "";
+		const match = FOOTER_IDS_TEXT.exec(text);
+		return match ? match[1].split(",").map((id) => id.trim()) : null;
 	}
 	function locatePortal(doc) {
 		const tiles = Array.from(doc.querySelectorAll(SELECTORS.tiles)).map(tileOf).filter((tile) => tile !== null);
@@ -110,19 +120,33 @@ var StockPortalBundle = (function(exports) {
 			fileIds: found.fileIds !== null
 		});
 	}
-	// src/portal/select.ts
-	var sleep$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-	var selectedIds = (doc) => locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId).sort();
-	async function waitUntil(test, timing) {
-		const deadline = Date.now() + timing.settleMs;
+	// src/portal/wait.ts
+	var CANCELLED_TEXT = "отменено";
+	function throwIfCancelled(cancel) {
+		if (cancel?.cancelled) throw new Error(CANCELLED_TEXT);
+	}
+	var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	/** The first truthy result of `find`, or null once the timeout has passed and a final look found nothing. */
+	async function waitFor(find, timeoutMs, pollMs, cancel) {
+		const deadline = Date.now() + timeoutMs;
 		for (;;) {
-			if (test()) return true;
-			if (Date.now() >= deadline) return false;
-			await sleep$1(timing.pollMs);
+			throwIfCancelled(cancel);
+			const found = find();
+			if (found) return found;
+			if (Date.now() >= deadline) {
+				await sleep(0);
+				throwIfCancelled(cancel);
+				return find() || null;
+			}
+			await sleep(pollMs);
 		}
 	}
+	// src/portal/select.ts
+	var selectedIds = (doc) => locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId).sort();
+	var waitUntil = async (test, timing) => await waitFor(() => test() || null, timing.settleMs, timing.pollMs, timing.cancel) !== null;
 	var tileById = (doc, fileId) => locatePortal(doc).tiles.find((tile) => tile.fileId === fileId);
 	async function click(doc, fileId, timing) {
+		throwIfCancelled(timing.cancel);
 		const tile = tileById(doc, fileId);
 		if (!tile) throw new Error(`плитка файла ${fileId} пропала со страницы портала`);
 		const before = selectedIds(doc).join();
@@ -152,21 +176,28 @@ var StockPortalBundle = (function(exports) {
 	/**
 	* Selects exactly `names` on the current portal page only; rejects with a readable Error.
 	* Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
-	* Never touches Submit or Delete.
+	* Names already in `cache` are not probed again; a cached id counts only while its tile is on the page.
+	* `modifiers` remembers which modifier key adds a tile, so the next group does not search again.
+	* Resolves to the ids of the selected files. Never touches Submit or Delete.
 	*/
 	async function selectFiles(doc, names, steps, timing = {
 		settleMs: 1500,
 		pollMs: 50
-	}) {
+	}, cache = /* @__PURE__ */ new Map(), modifiers = {}) {
 		const tiles = locatePortal(doc).tiles;
 		const idsByName = /* @__PURE__ */ new Map();
 		const ambiguous = /* @__PURE__ */ new Set();
 		const wantedNames = new Set(names);
 		for (const tile of tiles) {
+			throwIfCancelled(timing.cancel);
 			if ([...wantedNames].every((name) => idsByName.has(name))) break;
-			await isolate(doc, tile.fileId, tiles.length, timing);
-			const name = await nameOf(doc, tile.fileId, timing);
-			steps.push(`проверен файл ${tile.fileId}: ${name}`);
+			let name = cache.get(tile.fileId);
+			if (name === void 0) {
+				await isolate(doc, tile.fileId, tiles.length, timing);
+				name = await nameOf(doc, tile.fileId, timing);
+				cache.set(tile.fileId, name);
+				steps.push(`проверен файл ${tile.fileId}: ${name}`);
+			}
 			if (!wantedNames.has(name)) continue;
 			if (idsByName.has(name)) ambiguous.add(name);
 			else idsByName.set(name, tile.fileId);
@@ -175,33 +206,93 @@ var StockPortalBundle = (function(exports) {
 		if (missing.length > 0) throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(", ")}`);
 		if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(", ")}`);
 		const wanted = new Set(idsByName.values());
-		const mismatch = () => locatePortal(doc).tiles.find((tile) => tile.selected !== wanted.has(tile.fileId));
-		for (let clicks = 0;; clicks++) {
-			const next = mismatch();
-			if (!next) break;
-			if (clicks >= tiles.length * 2) throw new Error("выбор файлов в портале не совпал с запрошенным");
-			await click(doc, next.fileId, timing);
-			steps.push(`выбор файла ${next.fileId}: ${wanted.has(next.fileId) ? "выбран" : "снят"}`);
-		}
+		await applySelection(doc, [...wanted], steps, timing, modifiers);
 		steps.push(`выбрано файлов: ${wanted.size}`);
+		return [...wanted];
+	}
+	var MODIFIER_ORDER = [
+		"metaKey",
+		"ctrlKey",
+		"shiftKey"
+	];
+	var MODIFIER_NAMES = {
+		metaKey: "Cmd",
+		ctrlKey: "Ctrl",
+		shiftKey: "Shift"
+	};
+	async function modifierClick(doc, fileId, modifier, timing) {
+		throwIfCancelled(timing.cancel);
+		const tile = tileById(doc, fileId);
+		if (!tile) throw new Error(`плитка файла ${fileId} пропала со страницы портала`);
+		const before = selectedIds(doc).join();
+		tile.element.dispatchEvent(new MouseEvent("click", {
+			bubbles: true,
+			cancelable: true,
+			[modifier]: true
+		}));
+		await waitUntil(() => selectedIds(doc).join() !== before, timing);
+	}
+	var sameSet = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
+	/**
+	* Brings the selection to exactly `ids`. A plain click on the first wanted tile replaces the whole selection
+	* in the real portal (dropping unwanted tiles); every other tile is added with a modifier click, whichever of
+	* Cmd, Ctrl or Shift the page honours. Nothing loops: a click that gives an unexpected selection is an error.
+	*/
+	async function applySelection(doc, ids, steps, timing, memory) {
+		if (sameSet(selectedIds(doc), ids)) return;
+		const first = ids[0];
+		const plainFirst = async () => {
+			for (let attempt = 0; attempt < 2 && !selectedIds(doc).includes(first); attempt++) await click(doc, first, timing);
+			if (!selectedIds(doc).includes(first)) throw new Error(`не удалось выбрать файл ${first}`);
+		};
+		if (!(selectedIds(doc).length === 1 && selectedIds(doc)[0] === first)) {
+			if (selectedIds(doc).includes(first)) {
+				await click(doc, first, timing);
+				if (!selectedIds(doc).includes(first)) await plainFirst();
+			} else await plainFirst();
+			steps.push(`выбор файла ${first}: выбран обычным кликом`);
+		}
+		const toggled = (before, id) => before.includes(id) ? before.filter((item) => item !== id) : [...before, id];
+		for (let round = 0; round <= doc.querySelectorAll("[role=\"option\"]").length; round++) {
+			const next = locatePortal(doc).tiles.find((tile) => tile.selected !== ids.includes(tile.fileId));
+			if (!next) {
+				if (sameSet(selectedIds(doc), ids)) return;
+				break;
+			}
+			const before = selectedIds(doc);
+			const expected = toggled(before, next.fileId);
+			const order = memory.working ? [memory.working] : MODIFIER_ORDER;
+			let done = false;
+			for (const modifier of order) {
+				await modifierClick(doc, next.fileId, modifier, timing);
+				if (sameSet(selectedIds(doc), expected)) {
+					memory.working = modifier;
+					steps.push(`выбор файла ${next.fileId}: ${ids.includes(next.fileId) ? "добавлен" : "снят"} (${MODIFIER_NAMES[modifier]}+клик)`);
+					done = true;
+					break;
+				}
+				if (!sameSet(selectedIds(doc), before)) {
+					if (!(before.length === 1 && before[0] === first)) break;
+					await plainFirst();
+					if (!sameSet(selectedIds(doc), before)) break;
+				}
+			}
+			if (!done) {
+				const tried = order.map((modifier) => MODIFIER_NAMES[modifier]).join(", ");
+				throw new Error(`не удалось изменить выбор файла ${next.fileId} (пробовал: ${tried})`);
+			}
+		}
+		throw new Error("выбор файлов в портале не совпал с запрошенным");
 	}
 	// src/portal/fill.ts
 	var DEFAULT_TIMING = {
 		settleMs: 1500,
 		fictionalMs: 5e3,
-		pollMs: 50
+		pollMs: 50,
+		stableMs: 600,
+		panelMs: 1e4
 	};
 	var OPTION_LIST = "[role=\"listbox\"]:not([data-t=\"assets-content-grid\"]) [role=\"option\"]";
-	var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-	async function waitFor(find, timeoutMs, pollMs) {
-		const deadline = Date.now() + timeoutMs;
-		for (;;) {
-			const found = find();
-			if (found) return found;
-			if (Date.now() >= deadline) return null;
-			await sleep(pollMs);
-		}
-	}
 	function selectCategory(doc) {
 		const category = locatePortal(doc).category;
 		if (!category) throw new Error("нет выбора категории");
@@ -218,95 +309,242 @@ var StockPortalBundle = (function(exports) {
 	function categoryTaken(control, name, value) {
 		return control.select.value === value && label(control) === name;
 	}
-	async function chooseByButton(doc, control, name) {
+	async function chooseByButton(doc, control, name, timing) {
 		control.button.click();
-		const option = await waitFor(() => Array.from(doc.querySelectorAll(OPTION_LIST)).find((item) => item.textContent?.trim() === name), DEFAULT_TIMING.settleMs, DEFAULT_TIMING.pollMs);
+		const option = await waitFor(() => Array.from(doc.querySelectorAll(OPTION_LIST)).find((item) => item.textContent?.trim() === name), timing.settleMs, timing.pollMs, timing.cancel);
 		if (!option) throw new Error(`в списке категорий нет «${name}»`);
 		option.click();
 	}
 	async function setCategory(doc, name, timing, steps) {
+		throwIfCancelled(timing.cancel);
 		const control = selectCategory(doc);
 		const value = control.valueFor(name);
 		if (value === null) throw new Error(`категории «${name}» нет в списке портала`);
 		const taken = () => categoryTaken(selectCategory(doc), name, value);
 		setSelectValue(control.select, value);
-		if (!await waitFor(taken, timing.settleMs, timing.pollMs)) {
+		if (!await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel)) {
 			steps.push("select не принял значение, выбираю через список");
-			await chooseByButton(doc, selectCategory(doc), name);
-			if (!await waitFor(taken, timing.settleMs, timing.pollMs)) {
+			await chooseByButton(doc, selectCategory(doc), name, timing);
+			if (!await waitFor(taken, timing.settleMs, timing.pollMs, timing.cancel)) {
 				const now = selectCategory(doc);
 				throw new Error(`категория не установилась: select=${now.select.value}, кнопка «${label(now)}»`);
 			}
 		}
 		steps.push(`категория: ${name}`);
 	}
-	async function tick(box, what, timing, steps) {
+	async function setChecked(box, wanted, what, timing, steps) {
+		throwIfCancelled(timing.cancel);
 		const current = box();
 		if (!current) throw new Error(`нет флажка «${what}»`);
-		if (current.checked) {
-			steps.push(`${what}: уже отмечено`);
+		if (current.checked === wanted) {
+			steps.push(`${what}: ${wanted ? "уже отмечено" : "уже снято"}`);
 			return;
 		}
 		current.click();
-		if (!await waitFor(() => box()?.checked, timing.settleMs, timing.pollMs)) throw new Error(`флажок «${what}» не отметился`);
-		steps.push(`${what}: отмечено`);
+		if (!await waitFor(() => box()?.checked === wanted, timing.settleMs, timing.pollMs, timing.cancel)) throw new Error(`флажок «${what}» не ${wanted ? "отметился" : "снялся"}`);
+		steps.push(`${what}: ${wanted ? "отмечено" : "снято"}`);
 	}
-	/** Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes. */
-	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING) {
+	function panelState(doc) {
+		const found = locatePortal(doc);
+		return {
+			categoryValue: found.category?.select.value ?? "",
+			categoryLabel: found.category ? label(found.category) : "",
+			ai: found.generativeAi?.checked ?? null,
+			fictional: found.fictional?.checked ?? null,
+			saveDisabled: found.saveWork?.disabled ?? null,
+			ids: [...footerFileIds(doc) ?? []].sort().join(",")
+		};
+	}
+	/**
+	* Waits until the footer lists exactly the wanted files and the panel's values stop changing: right after a
+	* selection the portal may still re-fill the panel from the server, which would overwrite what we set.
+	*/
+	async function waitSettled(doc, wantedIds, timing) {
+		const wanted = wantedIds === null ? null : [...wantedIds].sort().join(",");
+		const deadline = Date.now() + timing.panelMs;
+		let last = "";
+		let since = Date.now();
+		let confirmed = false;
+		let graced = false;
+		for (;;) {
+			throwIfCancelled(timing.cancel);
+			const state = panelState(doc);
+			const now = JSON.stringify(state);
+			if (now !== last) {
+				last = now;
+				since = Date.now();
+			}
+			const idsMatch = wanted === null || state.ids === wanted;
+			const stable = idsMatch && Date.now() - since >= timing.stableMs;
+			if (stable && confirmed) return;
+			if (stable) {
+				confirmed = true;
+				await sleep(0);
+				continue;
+			}
+			confirmed = false;
+			if (Date.now() >= deadline && !graced) {
+				graced = true;
+				await sleep(0);
+				continue;
+			}
+			if (Date.now() >= deadline) throw new Error(idsMatch ? "панель портала не успокоилась: значения продолжают меняться" : `панель портала показывает другие файлы: «${state.ids}», ожидались «${wanted}»`);
+			await sleep(timing.pollMs);
+		}
+	}
+	function describeState(category, ai, fictional) {
+		return `категория «${category}», AI ${ai ? "да" : "нет"}, fictional ${fictional ? "да" : "нет"}`;
+	}
+	/** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
+	function mismatch(doc, options, categoryValue) {
+		const state = panelState(doc);
+		const fictional = options.generativeAi && options.fictional;
+		if (state.categoryValue === categoryValue && state.categoryLabel === options.category && (state.ai ?? false) === options.generativeAi && (state.fictional ?? false) === fictional) return null;
+		return `ожидалось: ${describeState(options.category, options.generativeAi, fictional)}; в портале: ${describeState(state.categoryLabel, state.ai ?? false, state.fictional ?? false)}`;
+	}
+	async function apply(doc, options, timing, steps) {
+		await setCategory(doc, options.category, timing, steps);
+		await setChecked(() => locatePortal(doc).generativeAi, options.generativeAi, "Created using generative AI", timing, steps);
+		if (options.generativeAi && options.fictional) {
+			if (!await waitFor(() => locatePortal(doc).fictional, timing.fictionalMs, timing.pollMs, timing.cancel)) throw new Error("флажок «People and Property are fictional» не появился");
+			await setChecked(() => locatePortal(doc).fictional, true, "People and Property are fictional", timing, steps);
+		} else if (locatePortal(doc).fictional?.checked) await setChecked(() => locatePortal(doc).fictional, false, "People and Property are fictional", timing, steps);
+	}
+	/** Reads the panel back after it settles and compares it with the request; the caller decides what to do. */
+	async function readBack(doc, options, ids, timing) {
+		await waitSettled(doc, ids, timing);
+		const value = selectCategory(doc).valueFor(options.category);
+		return value === null ? `категории «${options.category}» нет в списке портала` : mismatch(doc, options, value);
+	}
+	/**
+	* After Save work the portal may change the selection itself (for instance keep only the first file), so the
+	* footer need not list all wanted files. Values are compared only while it shows a non-empty subset of them.
+	*/
+	async function recheckAfterSave(doc, options, ids, timing, steps) {
+		await waitSettled(doc, null, timing);
+		const shown = footerFileIds(doc) ?? [];
+		if (shown.length === 0 || !shown.every((id) => ids.includes(id))) {
+			steps.push("после Save work выбор изменился, значения не перепроверены");
+			return;
+		}
+		const value = selectCategory(doc).valueFor(options.category);
+		const wrong = value === null ? `категории «${options.category}» нет в списке портала` : mismatch(doc, options, value);
+		if (wrong !== null) throw new Error(`после Save work портал показывает другое. ${wrong}`);
+		if (shown.length < ids.length) steps.push("после Save work в панели осталась часть файлов, значения проверены");
+	}
+	/**
+	* Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+	* `cache` keeps the names learned while selecting files, so a later group does not probe again.
+	*/
+	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING, cache = /* @__PURE__ */ new Map(), modifiers = {}) {
+		throwIfCancelled(timing.cancel);
 		const page = preflightPage(doc);
 		if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(", ")}`);
-		if (options.files) await selectFiles(doc, options.files, steps, {
+		const selectTiming = {
 			settleMs: timing.settleMs,
-			pollMs: timing.pollMs
-		});
-		if (!locatePortal(doc).tiles.some((tile) => tile.selected)) throw new Error("в портале не выбран ни один файл");
+			pollMs: timing.pollMs,
+			cancel: timing.cancel
+		};
+		const ids = options.files ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers) : locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId);
+		if (ids.length === 0) throw new Error("в портале не выбран ни один файл");
+		await waitSettled(doc, ids, timing);
 		const panel = preflightPanel(doc);
 		if (!panel.ok) throw new Error(`нет элементов панели: ${panel.missing.join(", ")}`);
-		await setCategory(doc, options.category, timing, steps);
-		if (options.generativeAi) await tick(() => locatePortal(doc).generativeAi, "Created using generative AI", timing, steps);
-		if (options.fictional) {
-			if (!locatePortal(doc).generativeAi?.checked) throw new Error("«fictional» требует отмеченного generative AI");
-			if (!await waitFor(() => locatePortal(doc).fictional, timing.fictionalMs, timing.pollMs)) throw new Error("флажок «People and Property are fictional» не появился");
-			await tick(() => locatePortal(doc).fictional, "People and Property are fictional", timing, steps);
+		await apply(doc, options, timing, steps);
+		let wrong = await readBack(doc, options, ids, timing);
+		if (wrong !== null) {
+			steps.push(`проверка не прошла (${wrong}), заполняю ещё раз`);
+			await waitSettled(doc, ids, timing);
+			await apply(doc, options, timing, steps);
+			wrong = await readBack(doc, options, ids, timing);
+			if (wrong !== null) throw new Error(`портал не принял значения. ${wrong}`);
 		}
+		steps.push("значения проверены после заполнения");
 		if (options.save) {
+			throwIfCancelled(timing.cancel);
 			const save = locatePortal(doc).saveWork;
-			if (!save || save.disabled) steps.push("Save work недоступна, не нажата");
-			else {
-				save.click();
-				steps.push("Save work нажата");
+			if (!save || save.disabled) {
+				steps.push("Save work недоступна, не нажата");
+				return;
 			}
+			throwIfCancelled(timing.cancel);
+			save.click();
+			const finished = () => {
+				const button = locatePortal(doc).saveWork;
+				return !button || button.disabled ? true : null;
+			};
+			if (!await waitFor(finished, timing.panelMs, timing.pollMs, timing.cancel)) throw new Error("Save work не завершилась: кнопка осталась активной");
+			steps.push("Save work нажата, сохранено");
+			await recheckAfterSave(doc, options, ids, timing, steps);
 		}
 	}
 	// src/portal/inject.ts
+	/** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
+	var PORTAL_VERSION = 2;
+	var idleJob = () => ({
+		jobId: "",
+		status: "idle",
+		steps: []
+	});
 	function createPortal(doc) {
-		let job = {
-			status: "idle",
-			steps: []
-		};
+		let job = idleJob();
+		let cancel = { cancelled: false };
+		let ended = Promise.resolve();
+		const names = /* @__PURE__ */ new Map();
+		const modifiers = {};
 		return {
+			version: 2,
 			run(options) {
-				if (job.status === "running") return;
+				cancel.cancelled = true;
+				const flag = { cancelled: false };
+				cancel = flag;
 				const current = {
+					jobId: options.jobId,
 					status: "running",
 					steps: []
 				};
 				job = current;
-				fillSelected(doc, options, current.steps).then(() => {
-					current.status = "done";
-				}, (reason) => {
-					current.status = "error";
-					current.error = reason instanceof Error ? reason.message : String(reason);
-				});
+				const previous = ended;
+				ended = (async () => {
+					await previous;
+					try {
+						throwIfCancelled(flag);
+						await fillSelected(doc, options, current.steps, {
+							...DEFAULT_TIMING,
+							cancel: flag
+						}, names, modifiers);
+						current.status = "done";
+					} catch (reason) {
+						current.status = "error";
+						current.error = reason instanceof Error ? reason.message : String(reason);
+					}
+				})();
 			},
-			state: () => JSON.stringify(job)
+			state: () => JSON.stringify(job),
+			cancel() {
+				if (job.status === "running") cancel.cancelled = true;
+			}
 		};
 	}
-	/** Installs the job once: a re-evaluated script must not replace a job that is running. */
+	function isRunning(portal) {
+		try {
+			return JSON.parse(portal.state()).status === "running";
+		} catch {
+			return false;
+		}
+	}
+	/**
+	* Installs the portal object. A re-evaluated script keeps a running job of the same version, but replaces
+	* an older or unversioned object (it would not understand jobId or cancel) as soon as that is not running.
+	*/
 	function install(target, doc) {
-		target.__stockPortal ?? (target.__stockPortal = createPortal(doc));
+		const existing = target.__stockPortal;
+		if (existing && existing.version === 2) return;
+		if (existing && isRunning(existing)) return;
+		target.__stockPortal = createPortal(doc);
 	}
 	install(window, document);
+	exports.PORTAL_VERSION = PORTAL_VERSION;
 	exports.createPortal = createPortal;
 	exports.install = install;
 	return exports;
