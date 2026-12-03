@@ -170,6 +170,28 @@ describe('Upload page', () => {
     expect(screen.queryByText(/ждём файлы/)).toBeNull()
   })
 
+  test('reloads the queue after a fill, so saved files show «Заполнен»', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    let filled = false
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'upload_queue') {
+        return [{ path: '/r/a.jpg', filename: 'a.jpg', status: filled ? 'filled' : 'uploaded', size: 2048, error: null }]
+      }
+      if (command === 'portal_fill_uploaded') {
+        filled = true
+        return [{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: [], skipped: [] }]
+      }
+      return base?.(command, args)
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    expect(screen.queryByText('Заполнен')).toBeNull()
+    await user.click(button('Заполнить'))
+    expect(await screen.findByText('Заполнен')).toBeTruthy()
+  })
+
   test('sends fictional false when generative AI is off', async () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
@@ -307,6 +329,27 @@ describe('Upload page', () => {
     expect(invoke).toHaveBeenCalledWith('upload_mark_files_submitted', { filenames: ['b.jpg'] })
     expect(ask).not.toHaveBeenCalled()
     expect(await screen.findByRole('button', { name: 'Отметить выбранные отправленными (0)' })).toBeTruthy()
+  })
+
+  test('filled files show their status and can be marked submitted with the uploaded ones', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    const queue = [
+      { path: '/r/a.jpg', filename: 'a.jpg', status: 'uploaded', size: 2048, error: null },
+      { path: '/r/b.jpg', filename: 'b.jpg', status: 'filled', size: 2048, error: null },
+    ]
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'upload_queue') return queue
+      if (command === 'upload_mark_files_submitted') return { count: 2 }
+      return base?.(command, args)
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    expect(screen.getByText('Заполнен')).toBeTruthy()
+    await user.click(screen.getByRole('checkbox', { name: 'Выбрать все файлы' }))
+    await user.click(button('Отметить выбранные отправленными (2)'))
+    expect(invoke).toHaveBeenCalledWith('upload_mark_files_submitted', { filenames: ['a.jpg', 'b.jpg'] })
   })
 
   test('shows every file and offers only the upload', async () => {

@@ -135,6 +135,18 @@ mod tests {
     }
 
     #[test]
+    fn filled_files_are_editable_like_uploaded_but_not_a_manual_target() {
+        let conn = db_with(&[("f.jpg", "filled", "T", &["k"]), ("p.jpg", "pending", "T", &["k"])]);
+        assert!(state::files_to_describe(&conn).unwrap().iter().any(|row| row.filename == "f.jpg"));
+        assert!(state::update_metadata(&conn, "f.jpg", "New", &names(&["k2"]), "7", None).unwrap());
+        assert_eq!(state::bulk_edit(&conn, &names(&["f.jpg"]), "tag", None, None).unwrap(), 1);
+        assert_eq!(status_of(&conn, "f.jpg"), "filled");
+        assert!(state::set_status(&conn, &names(&["p.jpg"]), "filled").is_err());
+        assert_eq!(status_of(&conn, "p.jpg"), "pending");
+        assert_eq!(set_status(&conn, &names(&["f.jpg"]), "review").unwrap().count, 1);
+    }
+
+    #[test]
     fn approving_releases_flagged_files_into_the_queue_and_logs() {
         let conn = db_with(&[("a.jpg", "review", "T", &["k"]), ("b.jpg", "review", "T", &["k"])]);
         let report = approve(&conn, Some(&names(&["a.jpg"]))).unwrap();

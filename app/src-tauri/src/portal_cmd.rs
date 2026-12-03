@@ -702,7 +702,7 @@ pub async fn portal_fill_uploaded(
         let cancel = &app.state::<PortalControl>().cancel;
         let run = RunOptions { generative_ai, fictional, save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
-        log_results(&results);
+        log_results(&results, save);
         notify_finished(&app, &results, wait_minutes);
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.request_user_attention(Some(UserAttentionType::Informational));
@@ -713,8 +713,9 @@ pub async fn portal_fill_uploaded(
     .map_err(|error| AppError::Check(error.to_string()))?
 }
 
-/// Writes one Журнал event per finished group, in a single protected run; a failure is only reported on stderr.
-fn log_results(results: &[PortalGroupResult]) {
+/// Writes one Журнал event per finished group, in a single protected run; with `save` a group that ended `done`
+/// also moves its files to `filled`. A failure is only reported on stderr.
+fn log_results(results: &[PortalGroupResult], save: bool) {
     let database = db::db_path();
     if results.is_empty() || !database.exists() {
         return;
@@ -729,7 +730,15 @@ fn log_results(results: &[PortalGroupResult]) {
                 &group.steps,
                 group.error.as_deref(),
             );
-            state::log_event(&conn, portal::LOG_COMMAND, &message, level, None)?;
+            if let Err(error) = state::log_event(&conn, portal::LOG_COMMAND, &message, level, None) {
+                eprintln!("portal log: {error}");
+            }
+            if save
+                && group.status == "done"
+                && let Err(error) = portal::mark_group_filled(&conn, &group.category, &group.files, &group.skipped)
+            {
+                eprintln!("portal filled: {error}");
+            }
         }
         Ok(())
     });

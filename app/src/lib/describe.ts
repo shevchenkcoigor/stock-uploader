@@ -3,7 +3,10 @@ import { categoryName } from './categories'
 import { viewOf } from './status'
 
 export const FILTER_ALL = 'all'
-export const EDITABLE_STATUSES = ['needs_metadata', 'pending', 'review', 'uploaded'] as const
+// Statuses the Description page filters by. `filled` is set by the portal fill only.
+export const EDITABLE_STATUSES = ['needs_metadata', 'pending', 'review', 'uploaded', 'filled'] as const
+// Statuses a person may set by hand (the pickers): the backend refuses `filled`.
+export const PICKABLE_STATUSES = ['needs_metadata', 'pending', 'review', 'uploaded'] as const
 // Files that may be captioned (again): new, described and flagged ones. Uploaded and submitted never.
 export const RECAPTIONABLE: readonly string[] = ['needs_metadata', 'pending', 'review']
 const BYTES_IN_MB = 1024 * 1024

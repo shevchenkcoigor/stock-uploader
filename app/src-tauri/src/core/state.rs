@@ -14,6 +14,8 @@ use crate::error::{AppError, AppResult};
 pub const PENDING: &str = "pending";
 pub const INVALID: &str = "invalid";
 pub const UPLOADED: &str = "uploaded";
+/// The portal fill set category and ticks for the file and saved; only «mark submitted» is left.
+pub const FILLED: &str = "filled";
 pub const SUBMITTED: &str = "submitted";
 pub const NEEDS_METADATA: &str = "needs_metadata";
 pub const REVIEW: &str = "review";
@@ -344,7 +346,7 @@ pub fn scan_folder(
             result.unchanged += 1;
             continue;
         }
-        if known.as_ref().is_some_and(|file| file.status == UPLOADED || file.status == SUBMITTED) {
+        if known.as_ref().is_some_and(|file| matches!(file.status.as_str(), UPLOADED | FILLED | SUBMITTED)) {
             result.changed_after_upload.push(file_name(image));
             continue;
         }
@@ -398,9 +400,9 @@ pub fn invalid_files(conn: &Connection, root: &Path) -> AppResult<Vec<(String, S
 
 // ---------------------------------------------------------------------------- description page
 
-/// What the Description page lists and lets a person edit: new, described, flagged for review, uploaded.
+/// What the Description page lists and lets a person edit: new, described, flagged for review, uploaded, filled.
 /// Invalid files stay on the scan page; submitted ones are final.
-pub const EDITABLE_STATUSES: [&str; 4] = [NEEDS_METADATA, PENDING, REVIEW, UPLOADED];
+pub const EDITABLE_STATUSES: [&str; 5] = [NEEDS_METADATA, PENDING, REVIEW, UPLOADED, FILLED];
 pub const MANUAL_REVIEW_REASON: &str = "Отмечено на проверку вручную";
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -422,11 +424,17 @@ pub struct FileRow {
 pub fn files_to_describe(conn: &Connection) -> AppResult<Vec<FileRow>> {
     let mut stmt = conn.prepare(
         "SELECT filename, path, size, title, keywords, category, status, error, updated_at, content_type
-         FROM files WHERE status IN (?, ?, ?, ?) ORDER BY id",
+         FROM files WHERE status IN (?, ?, ?, ?, ?) ORDER BY id",
     )?;
     let rows = stmt
         .query_map(
-            params![EDITABLE_STATUSES[0], EDITABLE_STATUSES[1], EDITABLE_STATUSES[2], EDITABLE_STATUSES[3]],
+            params![
+                EDITABLE_STATUSES[0],
+                EDITABLE_STATUSES[1],
+                EDITABLE_STATUSES[2],
+                EDITABLE_STATUSES[3],
+                EDITABLE_STATUSES[4]
+            ],
             |row| {
                 Ok(FileRow {
                     filename: row.get(0)?,
@@ -461,7 +469,7 @@ pub fn update_metadata(
     let changed = conn.execute(
         "UPDATE files SET title = ?, keywords = ?, category = ?, content_type = COALESCE(?, content_type), updated_at = ?,
          status = CASE WHEN status = ? AND ? != '' AND ? != '[]' THEN ? ELSE status END
-         WHERE filename = ? AND status IN (?, ?, ?, ?)",
+         WHERE filename = ? AND status IN (?, ?, ?, ?, ?)",
         params![
             title,
             keywords,
@@ -476,7 +484,8 @@ pub fn update_metadata(
             EDITABLE_STATUSES[0],
             EDITABLE_STATUSES[1],
             EDITABLE_STATUSES[2],
-            EDITABLE_STATUSES[3]
+            EDITABLE_STATUSES[3],
+            EDITABLE_STATUSES[4]
         ],
     )?;
     Ok(changed > 0)
@@ -501,13 +510,14 @@ pub fn bulk_edit(
     for filename in filenames {
         let row: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT title, keywords, category FROM files WHERE filename = ? AND status IN (?, ?, ?, ?)",
+                "SELECT title, keywords, category FROM files WHERE filename = ? AND status IN (?, ?, ?, ?, ?)",
                 params![
                     filename,
                     EDITABLE_STATUSES[0],
                     EDITABLE_STATUSES[1],
                     EDITABLE_STATUSES[2],
-                    EDITABLE_STATUSES[3]
+                    EDITABLE_STATUSES[3],
+                    EDITABLE_STATUSES[4]
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -529,7 +539,7 @@ pub fn bulk_edit(
 /// Only files of those statuses move, and a file already in `status` is not counted. Everything but "new"
 /// needs a title and keywords: a file without them stays as it is.
 pub fn set_status(conn: &Connection, filenames: &[String], status: &str) -> AppResult<usize> {
-    if !EDITABLE_STATUSES.contains(&status) {
+    if status == FILLED || !EDITABLE_STATUSES.contains(&status) {
         return Err(AppError::Invalid(format!("not a status of the description page: {status}")));
     }
     if filenames.is_empty() {
@@ -540,7 +550,7 @@ pub fn set_status(conn: &Connection, filenames: &[String], status: &str) -> AppR
     let names = serde_json::to_string(filenames)?;
     let sql = format!(
         "UPDATE files SET status = ?, error = ?, updated_at = ? WHERE status != ? \
-         AND status IN (?, ?, ?, ?) AND filename IN (SELECT value FROM json_each(?)){needs_text}"
+         AND status IN (?, ?, ?, ?, ?) AND filename IN (SELECT value FROM json_each(?)){needs_text}"
     );
     Ok(conn.execute(
         &sql,
@@ -553,6 +563,7 @@ pub fn set_status(conn: &Connection, filenames: &[String], status: &str) -> AppR
             EDITABLE_STATUSES[1],
             EDITABLE_STATUSES[2],
             EDITABLE_STATUSES[3],
+            EDITABLE_STATUSES[4],
             names
         ],
     )?)
@@ -659,11 +670,11 @@ pub struct QueueFile {
     pub error: Option<String>,
 }
 
-/// Every file that is part of the upload (pending, uploaded or submitted) with its status, in upload order.
+/// Every file that is part of the upload (pending, uploaded, filled or submitted) with its status, in upload order.
 pub fn queue_files(conn: &Connection) -> AppResult<Vec<QueueFile>> {
     let mut stmt =
-        conn.prepare("SELECT path, filename, status, size, error FROM files WHERE status IN (?, ?, ?) ORDER BY id")?;
-    let rows = stmt.query_map([PENDING, UPLOADED, SUBMITTED], |row| {
+        conn.prepare("SELECT path, filename, status, size, error FROM files WHERE status IN (?, ?, ?, ?) ORDER BY id")?;
+    let rows = stmt.query_map([PENDING, UPLOADED, FILLED, SUBMITTED], |row| {
         Ok(QueueFile {
             path: row.get(0)?,
             filename: row.get(1)?,
@@ -713,18 +724,31 @@ pub fn mark_uploaded(conn: &Connection, path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Marks the `uploaded` files with these flat names as submitted; other names and statuses are left alone.
+/// Marks the `uploaded` or `filled` files with these flat names as submitted; other names and statuses are left alone.
 pub fn mark_named_submitted(conn: &Connection, filenames: &[String]) -> AppResult<usize> {
-    let mut stmt = conn.prepare("UPDATE files SET status = ?, updated_at = ? WHERE filename = ? AND status = ?")?;
+    let mut stmt =
+        conn.prepare("UPDATE files SET status = ?, updated_at = ? WHERE filename = ? AND status IN (?, ?)")?;
     let mut count = 0;
     for name in filenames {
-        count += stmt.execute(params![SUBMITTED, now(), name, UPLOADED])?;
+        count += stmt.execute(params![SUBMITTED, now(), name, UPLOADED, FILLED])?;
     }
     Ok(count)
 }
 
-/// Marks every uploaded file as submitted; returns how many.
+/// Marks only the `uploaded` files with these flat names as filled (the portal fill saved them); returns how many.
+pub fn mark_named_filled(conn: &Connection, filenames: &[String]) -> AppResult<usize> {
+    let mut stmt = conn.prepare("UPDATE files SET status = ?, updated_at = ? WHERE filename = ? AND status = ?")?;
+    let mut count = 0;
+    for name in filenames {
+        count += stmt.execute(params![FILLED, now(), name, UPLOADED])?;
+    }
+    Ok(count)
+}
+
+/// Marks every uploaded or filled file as submitted; returns how many.
 pub fn mark_all_submitted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn
-        .execute("UPDATE files SET status = ?, updated_at = ? WHERE status = ?", params![SUBMITTED, now(), UPLOADED])?)
+    Ok(conn.execute(
+        "UPDATE files SET status = ?, updated_at = ? WHERE status IN (?, ?)",
+        params![SUBMITTED, now(), UPLOADED, FILLED],
+    )?)
 }

@@ -5,7 +5,7 @@ import { filesApi, type ContentType, type FileRow, type ModelChoice } from '../.
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { viewOf } from '../../lib/status'
-import { EDITABLE_STATUSES, RECAPTIONABLE, formatSize, modelTitle, resolutionText, type Dimensions } from '../../lib/describe'
+import { PICKABLE_STATUSES, RECAPTIONABLE, formatSize, modelTitle, resolutionText, type Dimensions } from '../../lib/describe'
 
 const AUTOSAVE_DELAY_MS = 700 // a pause in typing the title that saves it
 const PREVIEW_SIDE = 240
@@ -191,8 +191,8 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
           onChange={(event) => row && onStatus(row.filename, event.target.value)}
           className={inputClass}
         >
-          {row && !(EDITABLE_STATUSES as readonly string[]).includes(row.status) && <option value={row.status}>{viewOf(row.status).label}</option>}
-          {EDITABLE_STATUSES.map((key) => (
+          {row && !(PICKABLE_STATUSES as readonly string[]).includes(row.status) && <option value={row.status}>{viewOf(row.status).label}</option>}
+          {PICKABLE_STATUSES.map((key) => (
             <option key={key} value={key}>
               {viewOf(key).label}
             </option>

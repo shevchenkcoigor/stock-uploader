@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { EDITABLE_STATUSES } from '../lib/describe'
+import { PICKABLE_STATUSES } from '../lib/describe'
 import { viewOf } from '../lib/status'
 import { StatusChip } from './StatusChip'
 
@@ -44,7 +44,7 @@ export function StatusMenu({ status, onPick, disabled }: Props) {
           role="listbox"
           className="absolute left-0 z-20 mt-1 min-w-44 rounded-md border border-line bg-surface py-1 shadow-lg"
         >
-          {EDITABLE_STATUSES.map((key) => (
+          {PICKABLE_STATUSES.map((key) => (
             <li key={key} role="option" aria-selected={key === status}>
               <button
                 type="button"

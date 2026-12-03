@@ -24,6 +24,9 @@ import {
   screenshot,
   startFile,
   storedFiles,
+  statuses,
+  seedFilledFiles,
+  unfillFiles,
   visiblePage,
 } from '../support.ts'
 
@@ -31,7 +34,7 @@ const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
 let portal: ReturnType<typeof portalControl>
 const WAIT_FOR_RETRY_MS = 90_000 // the app waits 20 s before it reloads the page and looks again
 
-const fillButton = () => visiblePage().$('//button[starts-with(normalize-space(), "Заполн")]')
+const fillButton = () => visiblePage().$('//button[starts-with(@title, "Заполнит в открытом портале")]')
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
 
 /** Describe page: both selects of a file's row. */
@@ -86,6 +89,10 @@ describe('the portal fill', () => {
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
     await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('нет в портале'))
     await expectText('Пропущено в портале: 1')
+    // the saved group is «Заполнен»; the file the portal did not list stays on SFTP
+    await browser.waitUntil(() => statuses().join() === 'filled,uploaded')
+    await expect(rowOf(FIRST)).toHaveText(expect.stringContaining('Заполнен'))
+    await expect(rowOf(SECOND)).toHaveText(expect.stringContaining('На SFTP'))
 
     const { saved, loads } = await portal.state()
     expect(saved).toEqual([
@@ -97,6 +104,7 @@ describe('the portal fill', () => {
 
   it('does not let a group without files block the others, and fills it after the page is loaded again', async function () {
     this.timeout(150_000)
+    unfillFiles() // the fill takes `uploaded` files only
     await setGroup(SECOND, '2', 'illustration')
     await portal.reset([FIRST], [SECOND])
     await browser.waitUntil(async () => (await portal.state()).ready === 1)
@@ -124,6 +132,7 @@ describe('the portal fill', () => {
   })
 
   it('finds the files on pages 2 and 3 of the list and fills each page on its own', async () => {
+    unfillFiles()
     await setGroup(SECOND, '1', 'photo')
     // 2 tiles per page: three fillers, then our files: page 1 = fillers, page 2 = first.jpg, page 3 = second.jpg
     await portal.reset([FIRST, SECOND], [], { pageSize: 2, fillers: 3 })
@@ -143,5 +152,22 @@ describe('the portal fill', () => {
       { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
     ])
     await screenshot('portal-paged')
+  })
+
+  it('shows the filled files as «Заполнен» and marks them submitted', async () => {
+    unfillFiles()
+    seedFilledFiles()
+    await openPage('2. Описание') // the page reads the queue again when it is opened
+    await openPage('3. Загрузка')
+    expect(statuses()).toEqual(['filled', 'filled'])
+    for (const name of [FIRST, SECOND]) {
+      await expect(rowOf(name)).toHaveText(expect.stringContaining('Заполнен'))
+      await rowOf(name).$('input[type="checkbox"]').click()
+    }
+    await button('Отметить выбранные отправленными (2)').click()
+    await expectText('Отмечено отправленными: 2')
+    expect(statuses()).toEqual(['submitted', 'submitted'])
+    await expect(rowOf(FIRST)).toHaveText(expect.stringContaining('Отправлен'))
+    await screenshot('portal-marked')
   })
 })
