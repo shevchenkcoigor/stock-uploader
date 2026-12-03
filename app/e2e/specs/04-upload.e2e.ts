@@ -122,7 +122,8 @@ describe('the Upload page', () => {
     const portal = portalControl(portalPort())
     await portal.signedOut(true)
     await visiblePage().$('[data-testid="fill-portal"]').click()
-    await expectText('Ошибок: 1 группа')
+    // every group gets the sign-in error: the two files are in two categories
+    await expectText('Ошибок: 2 группы')
     await expect(visiblePage().$('ul')).not.toBeExisting()
     await visiblePage().$('button=Показать').click()
     await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('не вошли в портал'))
