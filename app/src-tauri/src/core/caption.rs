@@ -5,7 +5,7 @@
 //! the ~150k a default Claude Code session loads.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -166,15 +166,23 @@ fn category_code(raw: Option<&Value>) -> String {
     raw.and_then(Value::as_i64).filter(|code| is_category_code(*code)).map_or_else(String::new, |code| code.to_string())
 }
 
-pub fn build_command(claude: &str, preview_dir: &Path, names: &[String], model: &str) -> Vec<String> {
-    let prompt = format!(
+/// Collapses line breaks to spaces: Rust refuses newlines in the arguments of a Windows `.cmd` file.
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The multi-line prompt, sent on stdin: Rust refuses newlines in the arguments of a Windows `.cmd` file.
+pub fn build_prompt(names: &[String]) -> String {
+    format!(
         "Describe each of these images (files in the current directory):\n{}\nReturn one item per image; 'file' must be the exact file name listed.",
         names.join("\n")
-    );
+    )
+}
+
+pub fn build_command(claude: &str, preview_dir: &Path, model: &str) -> Vec<String> {
     [
         claude,
         "-p",
-        &prompt,
         "--model",
         model,
         "--output-format",
@@ -187,7 +195,7 @@ pub fn build_command(claude: &str, preview_dir: &Path, names: &[String], model: 
         "",
         "--no-session-persistence",
         "--system-prompt",
-        &system_prompt(),
+        &single_line(&system_prompt()),
         "--add-dir",
         &preview_dir.to_string_lossy(),
         "--json-schema",
@@ -215,12 +223,12 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Strin
     })
 }
 
-/// Runs the CLI and returns stdout; errors when the call as a whole failed.
-pub fn run_claude(command: &[String], cwd: &Path) -> Result<String, ClaudeCallError> {
+/// Runs the CLI with `prompt` on stdin and returns stdout; errors when the call as a whole failed.
+pub fn run_claude(command: &[String], prompt: &str, cwd: &Path) -> Result<String, ClaudeCallError> {
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -228,6 +236,13 @@ pub fn run_claude(command: &[String], cwd: &Path) -> Result<String, ClaudeCallEr
             std::io::ErrorKind::NotFound => ClaudeCallError(CLAUDE_NOT_FOUND.to_string()),
             _ => ClaudeCallError(format!("claude did not run: {error}")),
         })?;
+    // Written on a thread, then closed so the CLI sees the end; a CLI that exits early only breaks the pipe.
+    let prompt = prompt.to_string();
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        })
+    });
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     let started = Instant::now();
@@ -246,6 +261,9 @@ pub fn run_claude(command: &[String], cwd: &Path) -> Result<String, ClaudeCallEr
             Err(error) => return Err(ClaudeCallError(format!("claude did not run: {error}"))),
         }
     };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
     let out = stdout.and_then(|handle| handle.join().ok()).unwrap_or_default();
     let err = stderr.and_then(|handle| handle.join().ok()).unwrap_or_default();
     if !status.success() {
@@ -335,7 +353,7 @@ pub fn caption_group(sources: &[PathBuf], model: &str, claude: &str) -> Result<V
         HashMap::new()
     } else {
         let names: Vec<String> = ready.iter().map(|(name, _)| name.clone()).collect();
-        parse_items(&run_claude(&build_command(claude, tmp.path(), &names, model), tmp.path())?)?
+        parse_items(&run_claude(&build_command(claude, tmp.path(), model), &build_prompt(&names), tmp.path())?)?
     };
     let named: HashMap<&PathBuf, &String> = ready.iter().map(|(name, source)| (*source, name)).collect();
     Ok(sources
@@ -433,17 +451,27 @@ pub mod tests {
         assert_eq!(results[1].error.as_deref(), Some("empty title or keywords"));
         let args = std::fs::read_to_string(format!("{claude}.args")).unwrap();
         for expected in [
-            "-p",
-            "--model\nclaude-haiku-5-5",
+            "-p\n--model\nclaude-haiku-5-5",
             "--output-format\njson",
             "--tools\nRead",
             "--strict-mcp-config",
             "--add-dir",
             "--json-schema",
-            "img001.jpg\nimg002.jpg",
         ] {
             assert!(args.contains(expected), "missing {expected:?} in {args}");
         }
+        assert!(!args.contains("img001.jpg"), "the prompt must not be an argument: {args}");
+        let prompt = std::fs::read_to_string(format!("{claude}.stdin")).unwrap();
+        assert!(prompt.contains("img001.jpg\nimg002.jpg"), "prompt on stdin: {prompt}");
+    }
+
+    #[test]
+    fn no_argument_has_a_line_break() {
+        let command = build_command("claude", Path::new("/tmp/previews"), "m");
+        for arg in &command {
+            assert!(!arg.contains(['\n', '\r']), "line break in argument {arg:?}");
+        }
+        assert!(command.iter().any(|arg| arg.starts_with("You write metadata")));
     }
 
     #[test]
