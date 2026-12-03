@@ -46,6 +46,8 @@ pub fn run() {
             settings::get_settings,
             settings::save_settings,
             checks::check_claude,
+            checks::install_claude,
+            checks::login_claude,
             checks::check_sftp,
             checks::trust_sftp_host_key,
             prefs::get_pref,

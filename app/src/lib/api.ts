@@ -69,10 +69,20 @@ export interface HostKeyPrompt {
  */
 export type SftpCheck = { kind: 'ok'; message: string } | { kind: 'hostKey'; prompt: HostKeyPrompt }
 
+/**
+ * Result of `check_claude`: `found` carries the path and version, `missing` says `claude` was not found
+ * (the only case where installing is offered). Every other failure rejects with a Russian message.
+ */
+export type ClaudeCheckResult = { kind: 'found' | 'missing'; message: string }
+
 export const settingsApi = {
   get: () => invoke<SettingsView>('get_settings'),
   save: (settings: Settings, password: string | null) => invoke<SettingsView>('save_settings', { settings, password }),
-  checkClaude: () => invoke<string>('check_claude'),
+  checkClaude: () => invoke<ClaudeCheckResult>('check_claude'),
+  /** Downloads and runs the official installer; may take minutes. Rejects with a Russian message. */
+  installClaude: () => invoke<string>('install_claude'),
+  /** Opens the browser to sign in; may take minutes. Rejects with a Russian message. */
+  loginClaude: () => invoke<string>('login_claude'),
   checkSftp: () => invoke<SftpCheck>('check_sftp'),
   trustSftpHostKey: ({ host, port, fingerprint }: HostKeyPrompt) =>
     invoke<void>('trust_sftp_host_key', { host, port, fingerprint }),
