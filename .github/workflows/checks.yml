@@ -59,7 +59,7 @@ jobs:
 
   # clippy and the tests stay in one job: two would compile the dependencies twice.
   rust:
-    name: Rust
+    name: Rust tests (ubuntu-latest)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -94,6 +94,10 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
+      # Lints the code behind cfg(windows) / cfg(target_os = "macos"), which the Ubuntu job never compiles.
+      - name: cargo clippy
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
         working-directory: app/src-tauri
         run: cargo test
