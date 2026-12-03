@@ -200,10 +200,16 @@ describe('the portal fill', () => {
     await openPage('2. Описание') // the page reads the queue again when it is opened
     await openPage('3. Загрузка')
     expect(statuses()).toEqual(['filled', 'filled'])
-    for (const name of [FIRST, SECOND]) {
-      await expect(rowOf(name)).toHaveText(expect.stringContaining('Заполнен'))
-      await rowOf(name).$('input[type="checkbox"]').click()
-    }
+    for (const name of [FIRST, SECOND]) await expect(rowOf(name)).toHaveText(expect.stringContaining('Заполнен'))
+    // a queue refresh can clear a tick made right before it (seen on Windows): tick what is missing until both stay
+    await browser.waitUntil(async () => {
+      for (const name of [FIRST, SECOND]) {
+        const box = rowOf(name).$('input[type="checkbox"]')
+        if (!(await box.isSelected())) await box.click()
+      }
+      await browser.pause(500) // a refresh, if one is coming, lands in this time
+      return (await rowOf(FIRST).$('input[type="checkbox"]').isSelected()) && (await rowOf(SECOND).$('input[type="checkbox"]').isSelected())
+    })
     await button('Отметить выбранные отправленными (2)').click()
     await expectText('Отмечено отправленными: 2')
     expect(statuses()).toEqual(['submitted', 'submitted'])
