@@ -1,7 +1,7 @@
 // Portal fill against the fake uploads page (`fake-portal.ts`), which the test build opens instead of Adobe's
 // through STOCK_E2E_PORTAL_URL: file type and category per group, files the portal does not list, a group that
 // has no file there yet and is tried again after a reload, files on the later pages of the paginated list, Save
-// work, and the «Портал» column. The first case fills with no portal open (the hidden background window).
+// work, and the «Портал» column. The first case fills with no portal open: the fill opens it.
 //
 // The test build always answers the embedded portal with the fallback: `portal_embed_open` returns "window" and the
 // portal opens as a separate window, as before the panel existed. The window tests cannot drive a window that has
@@ -36,7 +36,7 @@ const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
 let portal: ReturnType<typeof portalControl>
 const WAIT_FOR_RETRY_MS = 90_000 // the app waits 20 s before it reloads the page and looks again
 
-const fillButton = () => visiblePage().$('//button[starts-with(@title, "Заполнит в фоне")]')
+const fillButton = () => visiblePage().$('[data-testid="fill-portal"]')
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
 
 /** Describe page: both selects of a file's row. */
@@ -76,20 +76,17 @@ describe('the portal fill', () => {
   })
   afterEach(expectNoPageErrors)
 
-  it('fills with the portal closed, in the background window, and the file becomes «Заполнен»', async () => {
-    // no portal window yet: the next test is the first to open one
+  it('fills with the portal closed: the fill opens the portal itself and the file becomes «Заполнен»', async () => {
     await closePortalWindows() // an earlier spec may have left one
     await portal.reset([FIRST])
-    const windowsBefore = (await browser.getWindowHandles()).length
+    expect(await portalHandles()).toHaveLength(0)
     await fillButton().click()
+    // the portal opened for the fill (in the test build it is a window, which the app does not close itself)
+    await browser.waitUntil(async () => (await portal.state()).ready >= 1, { timeout: 30_000 })
     await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 1 из 2', { timeout: 60_000 })
     await browser.waitUntil(() => statuses().join() === 'filled,uploaded')
-    expect((await portal.state()).ready).toBeGreaterThanOrEqual(1) // the background window loaded the page
-    // and it is closed again: no window is left on the fake page and the app window still answers
-    await browser.waitUntil(async () => (await portalHandles()).length === 0)
-    expect((await browser.getWindowHandles()).length).toBe(windowsBefore)
-    await expect(visiblePage()).toBeExisting()
     await expect(rowOf(FIRST)).toHaveText(expect.stringContaining('Заполнен'))
+    expect(await portalHandles()).toHaveLength(1)
     const { saved } = await portal.state()
     expect(saved).toEqual([
       { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },

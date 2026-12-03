@@ -116,21 +116,21 @@ describe('the Upload page', () => {
     await expect(fictional()).toBeEnabled()
   })
 
-  it('shows a summary of the errors when the portal is not signed in, opens the portal window, and marks no file', async () => {
-    // no portal is open: the fill uses the background window, the fake portal sends it to its sign-in page
+  it('shows a summary of the errors when the portal is not signed in, leaves the portal open, and marks no file', async () => {
+    // the fill opens the portal itself (in the test build as a window); the fake portal sends it to its sign-in page
     await closePortalWindows()
     const portal = portalControl(portalPort())
     await portal.signedOut(true)
-    await button('Заполнить').click()
+    await visiblePage().$('[data-testid="fill-portal"]').click()
     await expectText('Ошибок: 1 группа')
     await expect(visiblePage().$('ul')).not.toBeExisting()
     await visiblePage().$('button=Показать').click()
-    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('Вы не вошли в портал Adobe Stock'))
+    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('не вошли в портал'))
     await visiblePage().$('button=Скрыть').click()
     await expect(visiblePage().$('ul')).not.toBeExisting()
     for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
-    // the background window is gone and the visible portal window is open on the sign-in page
-    await browser.waitUntil(async () => (await portalHandles()).length === 1)
+    // the portal stays open on its sign-in page for the user
+    expect((await portalHandles()).length).toBe(1)
     await screenshot('upload-portal-error')
     await closePortalWindows()
     await portal.signedOut(false)

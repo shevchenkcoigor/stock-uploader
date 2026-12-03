@@ -699,34 +699,17 @@ pub async fn portal_fill_uploaded(
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let target = plan_target(open_mode(&app));
-    let background = match target {
-        FillTarget::Visible => None,
-        FillTarget::Background => Some(open_background(&app)?),
-    };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
-        let window = match &background {
-            None => app.get_webview(PORTAL_LABEL),
-            Some(_) => app.get_webview(BACKGROUND_LABEL),
-        }
-        .ok_or_else(|| AppError::Check("окно портала не найдено".to_string()))?;
-        let stop = if background.is_some() {
-            match wait_for_uploads(&app, &window, cancel) {
-                Landing::Ready => None,
-                Landing::Login => Some(LOGIN_REQUIRED),
-                Landing::Cancelled => Some(portal::CANCELLED),
-                Landing::TimedOut => Some(LANDING_FAILED),
-            }
-        } else {
-            None
+        let window = wait_for_portal(&app, cancel)?;
+        let stop = match window.as_ref().map(|window| wait_for_uploads(&app, window, cancel)) {
+            None | Some(Landing::Cancelled) => Some(portal::CANCELLED),
+            Some(Landing::Ready) => None,
+            Some(Landing::Login) => Some(LOGIN_REQUIRED),
+            Some(Landing::TimedOut) => Some(LANDING_FAILED),
         };
         if let Some(reason) = stop {
-            drop(background);
-            if reason == LOGIN_REQUIRED {
-                let _ = open_window(&app);
-            }
             let results: Vec<_> = groups
                 .iter()
                 .map(|group| {
@@ -739,9 +722,11 @@ pub async fn portal_fill_uploaded(
             notify_finished(&app, &results, wait_minutes);
             return Ok(results);
         }
+        let Some(window) = window else {
+            return Ok(Vec::new());
+        };
         let run = RunOptions { generative_ai, fictional, save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
-        drop(background);
         log_results(&results, save);
         notify_finished(&app, &results, wait_minutes);
         if let Some(main) = app.get_webview_window("main") {
@@ -753,28 +738,13 @@ pub async fn portal_fill_uploaded(
     .map_err(|error| AppError::Check(error.to_string()))?
 }
 
-/// Where `portal_fill_uploaded` fills.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FillTarget {
-    /// The portal the user has open (panel or window).
-    Visible,
-    /// A background window made for this run and closed at its end.
-    Background,
-}
-
-fn plan_target(open: Option<PortalMode>) -> FillTarget {
-    match open {
-        Some(PortalMode::Embedded | PortalMode::Window) => FillTarget::Visible,
-        None => FillTarget::Background,
-    }
-}
-
-const BACKGROUND_LABEL: &str = "portal-bg";
-/// The error when the background window lands on the login page.
+/// How long to wait for the portal webview: the page opens the panel right before the command.
+const PORTAL_APPEAR_TIMEOUT: Duration = Duration::from_secs(15);
+const PORTAL_APPEAR_POLL: Duration = Duration::from_millis(200);
 const LANDING_FAILED: &str = "страница Uploads портала не открылась";
-const LOGIN_REQUIRED: &str =
-    "Вы не вошли в портал Adobe Stock. Войдите в открывшемся окне портала и запустите заполнение снова";
-/// How long the background window may take to reach the Uploads page.
+/// The error when the portal shows the sign-in page; the panel stays open for the user to sign in.
+const LOGIN_REQUIRED: &str = "Вы не вошли в портал Adobe Stock. Войдите в панели портала и запустите заполнение снова";
+/// How long the portal may take to reach the Uploads page.
 const LANDING_TIMEOUT: Duration = Duration::from_secs(45);
 /// The page must look right for this many polls in a row, so a late redirect to the login page is still seen.
 const LANDING_STABLE_POLLS: u32 = 5;
@@ -782,44 +752,22 @@ const LANDING_POLL: Duration = Duration::from_millis(500);
 const REAL_PORTAL_HOST: &str = "contributor.stock.adobe.com";
 const UPLOADS_PATH: &str = "en/uploads";
 
-/// Closes the background window when dropped, however the run ends.
-struct BackgroundWindow(AppHandle);
-
-impl Drop for BackgroundWindow {
-    fn drop(&mut self) {
-        if let Some(window) = self.0.get_webview_window(BACKGROUND_LABEL) {
-            let _ = window.destroy();
+/// Waits (bounded) for the `portal` webview to exist; `None` when the run was cancelled meanwhile.
+fn wait_for_portal(app: &AppHandle, cancel: &AtomicBool) -> AppResult<Option<Webview>> {
+    let started = Instant::now();
+    loop {
+        if let Some(window) = app.get_webview(PORTAL_LABEL) {
+            return Ok(Some(window));
         }
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if started.elapsed() >= PORTAL_APPEAR_TIMEOUT {
+            return Err(AppError::Check("панель портала не открылась, попробуйте ещё раз".to_string()));
+        }
+        std::thread::sleep(PORTAL_APPEAR_POLL);
     }
 }
-
-/// Creates the background window. It shares the default data store with the visible portal, so the login is kept.
-/// It is not `visible(false)`: WebKit throttles timers in a hidden window and the fill relies on them. Instead it is
-/// a borderless window far outside the screen, out of the taskbar and unfocused. UNVERIFIED on macOS: a fully
-/// off-screen window may still be treated as occluded and throttled; the fallback is a tiny (1x1) or nearly
-/// transparent window placed on screen.
-fn open_background(app: &AppHandle) -> AppResult<BackgroundWindow> {
-    drop(BackgroundWindow(app.clone()));
-    // Destroying is asynchronous: wait until the label is free, or the new window would fail.
-    let freed = Instant::now();
-    while app.get_webview_window(BACKGROUND_LABEL).is_some() && freed.elapsed() < Duration::from_secs(3) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let url = uploads_url(&portal_url()?)?;
-    WebviewWindowBuilder::new(app, BACKGROUND_LABEL, WebviewUrl::External(url))
-        .title(PORTAL_TITLE)
-        .inner_size(PORTAL_WIDTH, PORTAL_HEIGHT)
-        .position(OFFSCREEN, OFFSCREEN)
-        .decorations(false)
-        .skip_taskbar(true)
-        .focused(false)
-        .build()
-        .map_err(check_error)?;
-    Ok(BackgroundWindow(app.clone()))
-}
-
-/// Logical position that puts the background window outside every screen.
-const OFFSCREEN: f64 = -20000.0;
 
 /// The Uploads page for the portal address: on the real portal `/en/uploads`; any other address (the test fake
 /// page) is used as it is.
@@ -858,7 +806,7 @@ fn needs_navigation(current: &str, target: &tauri::Url) -> bool {
     url.host_str() == target.host_str() && target.path().contains("uploads") && !url.path().contains("uploads")
 }
 
-/// Where the background window ended up.
+/// Where the portal webview ended up.
 enum Landing {
     Ready,
     Login,
@@ -866,9 +814,9 @@ enum Landing {
     TimedOut,
 }
 
-/// Waits until the background window shows the Uploads page; reports the login page at once.
+/// Waits until the portal webview shows the Uploads page; reports the login page at once.
 fn wait_for_uploads(app: &AppHandle, window: &Webview, cancel: &AtomicBool) -> Landing {
-    let _ = app.emit(WAIT_EVENT, "открываем портал в фоне".to_string());
+    let _ = app.emit(WAIT_EVENT, "проверяем страницу Uploads портала".to_string());
     let Ok(target) = portal_url().and_then(|url| uploads_url(&url)) else {
         return Landing::TimedOut;
     };
@@ -1011,10 +959,9 @@ mod tests {
     }
 
     #[test]
-    fn fill_goes_to_the_open_portal_else_the_background() {
-        assert_eq!(plan_target(Some(PortalMode::Embedded)), FillTarget::Visible);
-        assert_eq!(plan_target(Some(PortalMode::Window)), FillTarget::Visible);
-        assert_eq!(plan_target(None), FillTarget::Background);
+    fn login_error_keeps_the_prefix_the_frontend_matches() {
+        // `needsLogin` in app/src/lib/portalError.ts matches this prefix.
+        assert!(LOGIN_REQUIRED.starts_with("Вы не вошли в портал"));
     }
 
     #[test]

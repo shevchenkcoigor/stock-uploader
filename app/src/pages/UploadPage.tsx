@@ -17,7 +17,7 @@ import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
 import { MIN_TABLE_HEIGHT, clampPanelHeight, defaultPanelHeight } from '../lib/portalBounds'
-import { collapseIssues, hasRealErrors, issuesSummary, portalReason, type FillIssue } from '../lib/portalError'
+import { collapseIssues, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from '../lib/portalError'
 import {
   STATE_VIEWS,
   fractionOf,
@@ -177,6 +177,13 @@ export function UploadPage({ active }: PageProps) {
   const toggleRowRef = useRef<HTMLDivElement>(null)
   // the backend could not embed the portal and opened a window: the button then focuses that window
   const portalInWindow = useRef(false)
+  // the panel is on screen now, for the end of a fill that opened it (state in a closure would be old)
+  const portalShownNow = useRef(false)
+  // the panel could not open during this fill, so the backend finds no portal
+  const panelFailed = useRef(false)
+  useEffect(() => {
+    portalShownNow.current = portalShown
+  }, [portalShown])
 
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
 
@@ -289,8 +296,19 @@ export function UploadPage({ active }: PageProps) {
       ? `Заполнено ${filledCount} из ${fillRun.total}`
       : 'Заполнить'
 
-  // the backend fills in the open portal or a background window; this only asks for it and shows what came back
+  // the backend fills in the visible portal; a closed panel is opened for the fill and closed after it, unless the
+  // portal asks for a sign-in (then it stays open for it). This only asks for it and shows what came back
   const fillPortal = async () => {
+    // a panel that is sinking counts as closed: it is kept and used, and closed again after the fill
+    const openedHere = !portalShown || portalClosing
+    panelFailed.current = false
+    if (portalShown && portalClosing) {
+      setPortalClosing(false)
+    } else if (!portalShown) {
+      portalInWindow.current = false
+      showPanel()
+    }
+    let signIn = false
     setFilling(true)
     setFillRun({ total: uploadedNames.length, signature: uploadedSignature })
     setFileFill(new Map())
@@ -302,11 +320,15 @@ export function UploadPage({ active }: PageProps) {
       const groups = await uploadApi.fillPortalUploaded({ ...fill, save: true, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
       // the final result settles every file, also when an event was missed
       setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
-      setFillErrors(groups.filter((group) => group.status === 'error').map(({ category, contentType, error }) => ({ category, contentType, error })))
+      const issues = groups.filter((group) => group.status === 'error').map(({ category, contentType, error }) => ({ category, contentType, error }))
+      signIn = needsLogin(issues)
+      setFillErrors(issues)
       setFillEmpty(groups.length === 0)
     } catch (reason) {
-      setFillErrors([{ category: '', contentType: 'photo', error: String(reason) }])
+      const hint = panelFailed.current ? ' (панель портала не открылась)' : ''
+      setFillErrors([{ category: '', contentType: 'photo', error: `${String(reason)}${hint}` }])
     } finally {
+      if (openedHere && !signIn && portalShownNow.current) setPortalClosing(true)
       setFilling(false)
       setWaitStatus('')
       // saved groups turned their files `filled`: reload the queue (the listener) and the other pages
@@ -451,7 +473,7 @@ export function UploadPage({ active }: PageProps) {
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <button type="button" className={secondary} disabled={filling} title="Заполнит в фоне все загруженные файлы по категориям, без отправки на проверку; открытый портал не нужен" onClick={() => void fillPortal()}>
+            <button type="button" data-testid="fill-portal" className={secondary} disabled={filling} title="Откроет панель портала на время заполнения и закроет её после; заполнит все загруженные файлы по категориям, без отправки на проверку" onClick={() => void fillPortal()}>
               {fillLabel}
             </button>
             {filling && (
@@ -649,6 +671,7 @@ export function UploadPage({ active }: PageProps) {
                 setPortalClosing(false)
               }}
               onFail={(reason) => {
+                panelFailed.current = true
                 setPortalShown(false)
                 setPortalClosing(false)
                 say(`Портал: ${reason}`, true)
