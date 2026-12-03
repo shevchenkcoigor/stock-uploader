@@ -7,6 +7,7 @@ import {
   button,
   expectNoPageErrors,
   expectText,
+  field,
   openPage,
   pointAtServer,
   progressSeries,
@@ -101,14 +102,15 @@ describe('the Upload page', () => {
   })
 
   it('keeps the Generative AI options of the portal fill consistent', async () => {
-    const ai = visiblePage().$('.//label[contains(., "Generative AI")]//input')
-    const fictional = visiblePage().$('.//label[contains(., "Вымышленные люди и объекты")]//input')
-    await expect(ai).toBeSelected()
-    await expect(fictional).toBeEnabled()
-    await ai.click()
-    await expect(fictional).toBeDisabled()
-    await ai.click()
-    await expect(fictional).toBeEnabled()
+    // fresh lookups: a chain kept in a constant here resolved to the neighbouring checkbox on every platform
+    const ai = () => field('Generative AI')
+    const fictional = () => field('Вымышленные люди и объекты')
+    await expect(ai()).toBeSelected()
+    await expect(fictional()).toBeEnabled()
+    await ai().click()
+    await expect(fictional()).toBeDisabled()
+    await ai().click()
+    await expect(fictional()).toBeEnabled()
   })
 
   it('shows a summary of the errors when the portal fill cannot start, without marking any file', async () => {
@@ -134,9 +136,9 @@ describe('the Upload page', () => {
     await headerBox().click()
     await expect(button(MARK(1))).toBeEnabled()
     await button(MARK(1)).click()
-    await expectText('Отмечено отправленными: 1')
-    expect(statuses()).toEqual(['submitted', 'submitted'])
-    await expect(headerBox()).toBeDisabled()
+    // the text of the first mark is still shown, so it proves nothing: the boxes go only after the second mark
     await expect($$('main > div:not([hidden]) tbody input[type="checkbox"]')).toBeElementsArrayOfSize(0)
+    await expect(headerBox()).toBeDisabled()
+    expect(statuses()).toEqual(['submitted', 'submitted'])
   })
 })

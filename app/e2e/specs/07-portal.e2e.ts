@@ -30,12 +30,14 @@ const portalCell = (name: string) => rowOf(name).$$('td')[4]
 /** Describe page: both selects of a file's row. */
 async function setGroup(name: string, category: string, type: string) {
   await openPage('2. Описание')
+  const stored = () => storedFiles().find((file) => file.filename === name)
+  // one change at a time: the second one is saved from the row as the page shows it, so sent before the first
+  // is stored and shown it puts the old value back (seen on the slower CI machines)
   await choose(rowOf(name).$('select[aria-label="Категория"]'), category)
+  await browser.waitUntil(() => stored()?.category === category)
+  await expect(rowOf(name).$('select[aria-label="Категория"]')).toHaveValue(category)
   await choose(rowOf(name).$('select[aria-label="Тип файла"]'), type)
-  await browser.waitUntil(() => {
-    const file = storedFiles().find((stored) => stored.filename === name)
-    return file?.category === category && file.contentType === type
-  })
+  await browser.waitUntil(() => stored()?.category === category && stored()?.contentType === type)
   await openPage('3. Загрузка')
 }
 
