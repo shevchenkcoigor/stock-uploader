@@ -3,9 +3,9 @@
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::core::{backup, describe, state};
-use crate::db;
+use crate::core::{backup, describe, metadata, state};
 use crate::error::{AppError, AppResult};
+use crate::{db, settings};
 
 /// Runs a change against the database on a worker thread: guarded and backed up before and after.
 pub(crate) async fn mutate<T: Send + 'static>(
@@ -36,6 +36,17 @@ pub async fn describe_files() -> AppResult<Vec<state::FileRow>> {
     .map_err(|error| AppError::Check(error.to_string()))?
 }
 
+/// The Settings title label, read only when a tick changes (`None` = unchanged needs no label).
+/// An unreadable Settings file falls back to the default label instead of blocking the save.
+fn ai_label(generative_ai: Option<bool>) -> String {
+    if generative_ai.is_none() {
+        return String::new();
+    }
+    settings::get_settings()
+        .map(|loaded| loaded.settings.ai_title_label)
+        .unwrap_or_else(|_| metadata::DEFAULT_AI_TITLE_LABEL.to_owned())
+}
+
 /// Saves a person's edit; `false` when the file is final (submitted) or not editable.
 #[tauri::command]
 pub async fn save_metadata(
@@ -44,9 +55,13 @@ pub async fn save_metadata(
     keywords: Vec<String>,
     category: String,
     content_type: Option<String>,
+    generative_ai: Option<bool>,
+    fictional: Option<bool>,
 ) -> AppResult<bool> {
+    let label = ai_label(generative_ai);
     mutate(move |conn| {
-        state::update_metadata(conn, &filename, title.trim(), &keywords, &category, content_type.as_deref())
+        let ai = state::AiEdit { generative_ai, fictional, label: &label };
+        state::update_metadata(conn, &filename, title.trim(), &keywords, &category, content_type.as_deref(), ai)
     })
     .await
 }
@@ -58,19 +73,27 @@ pub struct BulkResult {
     moved: Option<usize>,
 }
 
-/// A keyword, category and/or File type for several files, and/or a new status; empty parts change nothing.
+/// A keyword, category, File type and/or AI ticks for several files, and/or a new status; empty parts change nothing.
 #[tauri::command]
 pub async fn bulk_apply(
     names: Vec<String>,
     tag: String,
     category: Option<String>,
     content_type: Option<String>,
+    generative_ai: Option<bool>,
+    fictional: Option<bool>,
     status: Option<String>,
 ) -> AppResult<BulkResult> {
+    let label = ai_label(generative_ai);
     mutate(move |conn| {
-        let wants_edit = !tag.trim().is_empty() || category.is_some() || content_type.is_some();
+        let ai = state::AiEdit { generative_ai, fictional, label: &label };
+        let wants_edit = !tag.trim().is_empty()
+            || category.is_some()
+            || content_type.is_some()
+            || generative_ai.is_some()
+            || fictional.is_some();
         let edited = wants_edit
-            .then(|| state::bulk_edit(conn, &names, &tag, category.as_deref(), content_type.as_deref()))
+            .then(|| state::bulk_edit(conn, &names, &tag, category.as_deref(), content_type.as_deref(), ai))
             .transpose()?;
         let moved = status.as_deref().map(|target| describe::set_status(conn, &names, target)).transpose()?;
         Ok(BulkResult { edited, moved: moved.as_ref().map(|report| report.count) })

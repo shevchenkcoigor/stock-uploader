@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ContentType } from '../../lib/api'
+import type { AiTicks, ContentType } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { PICKABLE_STATUSES } from '../../lib/describe'
@@ -14,8 +14,8 @@ interface Props {
   marked: number
   total: number
   onToggleAll: () => void
-  /** Keyword to add or '', category code, file type and status, each null to leave unchanged. */
-  onApply: (tag: string, category: string | null, contentType: ContentType | null, status: string | null) => void
+  /** Keyword to add or '', category code, file type, status and the AI ticks, each null or missing to leave unchanged. */
+  onApply: (tag: string, category: string | null, contentType: ContentType | null, status: string | null, ticks: AiTicks) => void
   /** Tiles have no header, so the select-all checkbox lives here. */
   showSelectAll: boolean
 }
@@ -26,16 +26,23 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
   const [category, setCategory] = useState('')
   const [contentType, setContentType] = useState('')
   const [status, setStatus] = useState('')
+  const [generativeAi, setGenerativeAi] = useState('')
+  const [fictional, setFictional] = useState('')
   const enabled = marked >= MIN_BULK
 
   const apply = () => {
     const word = tag.trim()
-    if (!enabled || (!word && !category && !contentType && !status)) return
-    onApply(word, category || null, (contentType || null) as ContentType | null, status || null)
+    if (!enabled || (!word && !category && !contentType && !status && !generativeAi && !fictional)) return
+    const ticks: AiTicks = {}
+    if (generativeAi) ticks.generativeAi = generativeAi === 'on'
+    if (fictional) ticks.fictional = fictional === 'on'
+    onApply(word, category || null, (contentType || null) as ContentType | null, status || null, ticks)
     setTag('')
     setCategory('')
     setContentType('')
     setStatus('')
+    setGenerativeAi('')
+    setFictional('')
   }
 
   return (
@@ -90,6 +97,28 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
             {viewOf(key).label}
           </option>
         ))}
+      </select>
+      <select
+        value={generativeAi}
+        disabled={!enabled}
+        aria-label="Generative AI"
+        onChange={(event) => setGenerativeAi(event.target.value)}
+        className={selectClass}
+      >
+        <option value="">Generative AI</option>
+        <option value="on">Generative AI: вкл</option>
+        <option value="off">Generative AI: выкл</option>
+      </select>
+      <select
+        value={fictional}
+        disabled={!enabled}
+        aria-label="Вымышленные люди и объекты"
+        onChange={(event) => setFictional(event.target.value)}
+        className={selectClass}
+      >
+        <option value="">Вымышленные</option>
+        <option value="on">Вымышленные: вкл</option>
+        <option value="off">Вымышленные: выкл</option>
       </select>
       <button
         type="button"

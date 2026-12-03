@@ -69,7 +69,12 @@ fn store_results(
             report.errors.push(format!("{name}: {text}"));
             continue;
         }
-        let title = with_ai_label(&result.title, options.ai_label);
+        let title = // A failed read keeps the default (tick on) instead of aborting the rest of the batch.
+        if state::generative_ai_of(conn, &result.path).unwrap_or(true) {
+            with_ai_label(&result.title, options.ai_label)
+        } else {
+            result.title.clone()
+        };
         state::set_metadata(
             conn,
             &result.path,

@@ -540,10 +540,8 @@ fn emit_finished(app: &AppHandle, result: &PortalGroupResult) {
     );
 }
 
-/// Parameters of one `portal_fill_uploaded` run.
+/// Parameters of one `portal_fill_uploaded` run; the AI ticks come from each group.
 struct RunOptions {
-    generative_ai: bool,
-    fictional: bool,
     save: bool,
     wait_minutes: u32,
 }
@@ -564,8 +562,8 @@ fn run_group(
     let options = FillOptions {
         category: &group.category,
         content_type: &group.content_type,
-        generative_ai: run.generative_ai,
-        fictional: run.fictional,
+        generative_ai: group.generative_ai,
+        fictional: group.fictional,
         save: run.save,
         job_id: "",
         files: Some(&group.files),
@@ -677,13 +675,12 @@ pub fn portal_fill_cancel(control: State<'_, PortalControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
 
-/// Fills the category and AI ticks, one category at a time, for the uploaded files, saving after each group when `save` is set; stops after the first error. With `wait_minutes > 0` a group whose files the portal has not listed yet is deferred, the other groups go on, and the deferred ones are retried together (page reload every ~20 s) until that many minutes have passed since the last group was tried.
+/// Fills the category and AI ticks, one group (category, File type, ticks) at a time, for the uploaded files (only `files`, flat names, when given), saving after each group when `save` is set; stops after the first error. With `wait_minutes > 0` a group whose files the portal has not listed yet is deferred, the other groups go on, and the deferred ones are retried together (page reload every ~20 s) until that many minutes have passed since the last group was tried.
 #[tauri::command]
 pub async fn portal_fill_uploaded(
     app: AppHandle,
     control: State<'_, PortalControl>,
-    generative_ai: bool,
-    fictional: bool,
+    files: Option<Vec<String>>,
     save: bool,
     wait_minutes: u32,
 ) -> AppResult<Vec<PortalGroupResult>> {
@@ -694,13 +691,13 @@ pub async fn portal_fill_uploaded(
     let guard = RunGuard(app.clone());
     control.cancel.store(false, Ordering::SeqCst);
     let groups = match db::open_read_only()? {
-        Some(conn) => portal::uploaded_groups(&conn)?,
+        Some(conn) => portal::uploaded_groups(&conn, files.as_deref())?,
         None => Vec::new(),
     };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
-        let run = RunOptions { generative_ai, fictional, save, wait_minutes };
+        let run = RunOptions { save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
         log_results(&results, save);
         notify_finished(&app, &results, wait_minutes);

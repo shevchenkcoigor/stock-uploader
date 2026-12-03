@@ -21,7 +21,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 const prepared: PrepareReport = { total: 2, prepared: 2, current: 0, problems: [], failed: [], stopped: false }
-const sent: UploadReport = { total: 2, uploaded: 2, failed: [], error: null, blocked: null, hostKey: null, stopped: false }
+const sent: UploadReport = { total: 2, uploaded: 2, failed: [], error: null, blocked: null, hostKey: null, stopped: false, uploadedFiles: ['a.jpg', 'b.jpg'] }
 
 const prompt: HostKeyPrompt = {
   host: 'sftp.example.com',
@@ -62,6 +62,8 @@ function fakeBackend(overrides: { prepare?: PrepareReport; start?: UploadReport;
         return overrides.start ?? sent
       case 'upload_mark_submitted':
         return submitted
+      case 'portal_fill_uploaded':
+        return []
       default:
         return null // thumbnails and anything else the page does not depend on
     }
@@ -81,15 +83,6 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Upload page', () => {
-  test('disables fictional without generative AI', async () => {
-    fakeBackend()
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByText('a.jpg')
-    await user.click(screen.getByLabelText('Generative AI'))
-    expect((screen.getByLabelText('Вымышленные люди и объекты') as HTMLInputElement).disabled).toBe(true)
-  })
-
   test('shows a spinner, then a tick or a cross with the error, per file; no step log', async () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
@@ -100,7 +93,7 @@ describe('Upload page', () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
     await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
     act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'running' } }))
     expect(await screen.findAllByRole('status', { name: 'Заполняется в портале' })).toHaveLength(1)
@@ -131,7 +124,7 @@ describe('Upload page', () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
     await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
     const send = (status: string) =>
       act(() => listeners.get('portal-group')?.({ payload: { category: 'People', files: ['a.jpg'], status, skipped: [] } }))
@@ -145,7 +138,7 @@ describe('Upload page', () => {
     send('done')
     expect(screen.getByText('заполнен')).toBeTruthy()
     finish([{ category: 'People', files: ['a.jpg'], status: 'done', steps: [], skipped: [] }])
-    await screen.findByRole('button', { name: /Заполнено 1 из/ })
+    await screen.findByText(/Заполнено 1 из/)
   })
 
   test('shows the wait status while filling and cancels through the command', async () => {
@@ -159,7 +152,7 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     expect(screen.queryByText('Отмена')).toBeNull()
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
     await waitFor(() => expect(listeners.has('portal-wait')).toBe(true))
     act(() => listeners.get('portal-wait')?.({ payload: 'ждём файлы в портале, попытка 3, осталось 25 мин' }))
     expect(await screen.findByText('ждём файлы в портале, попытка 3, осталось 25 мин')).toBeTruthy()
@@ -174,10 +167,12 @@ describe('Upload page', () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
     let filled = false
+    let sentNow = false
     invoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === 'upload_queue') {
-        return [{ path: '/r/a.jpg', filename: 'a.jpg', status: filled ? 'filled' : 'uploaded', size: 2048, error: null }]
+        return [{ path: '/r/a.jpg', filename: 'a.jpg', status: filled ? 'filled' : sentNow ? 'uploaded' : 'pending', size: 2048, error: null }]
       }
+      if (command === 'upload_start') sentNow = true
       if (command === 'portal_fill_uploaded') {
         filled = true
         return [{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: [], skipped: [] }]
@@ -188,12 +183,12 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     expect(screen.queryByText('Заполнен')).toBeNull()
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
     expect(await screen.findByText('Заполнен')).toBeTruthy()
   })
 
-  test('sends fictional false when generative AI is off', async () => {
-    fakeBackend()
+  test('fills the portal right after the upload, for every uploaded file of the fresh queue', async () => {
+    fakeBackend({ start: { ...sent, uploaded: 1, uploadedFiles: ['a.jpg'] } })
     const base = invoke.getMockImplementation()
     invoke.mockImplementation(async (command: string, args?: unknown) =>
       command === 'portal_fill_uploaded' ? [] : base?.(command, args),
@@ -201,10 +196,50 @@ describe('Upload page', () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(screen.getByLabelText('Generative AI'))
-    await user.click(button('Заполнить'))
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: false, fictional: false, save: true, waitMinutes: 30 }))
+    expect(screen.queryByText('Заполнить')).toBeNull()
+    expect(screen.queryByLabelText('Generative AI')).toBeNull()
+    await user.click(button('Загрузить'))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { files: ['a.jpg', 'b.jpg'], save: true, waitMinutes: 30 }))
     expect(await screen.findByText('нет загруженных файлов')).toBeTruthy()
+  })
+
+  test('does not touch the portal when nothing was uploaded', async () => {
+    fakeBackend({ start: { ...sent, uploaded: 0, failed: ['a.jpg'], uploadedFiles: [] } })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Загрузить'))
+    await screen.findByText(/Загружено: 0 из 2/)
+    expect(invoke).not.toHaveBeenCalledWith('portal_fill_uploaded', expect.anything())
+  })
+
+  test('retries the fill for files already on SFTP when nothing new was uploaded', async () => {
+    fakeBackend({ start: { ...sent, total: 0, uploaded: 0, uploadedFiles: [] } })
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === 'upload_queue'
+        ? ['a.jpg', 'b.jpg'].map((name) => ({ path: `/r/${name}`, filename: name, status: 'uploaded', size: 2048, error: null }))
+        : base?.(command, args),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Загрузить'))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { files: ['a.jpg', 'b.jpg'], save: true, waitMinutes: 30 }))
+  })
+
+  test('a portal that cannot be used shows the failure as a fill error', async () => {
+    fakeBackend()
+    const base = invoke.getMockImplementation()
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'portal_fill_uploaded') throw new Error('портал не открыт')
+      return base?.(command, args)
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('a.jpg')
+    await user.click(button('Загрузить'))
+    expect(await screen.findByText('Ошибок: 1 группа')).toBeTruthy()
   })
 
   test('fills the uploaded files by their own categories and marks the files per group', async () => {
@@ -221,68 +256,72 @@ describe('Upload page', () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(screen.getByLabelText('Вымышленные люди и объекты'))
     expect(screen.queryByLabelText('Save work после группы')).toBeNull()
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
 
     expect(await screen.findByText('Ошибок: 1 группа')).toBeTruthy()
     await user.click(button('Показать'))
     expect(screen.getByText('не найден за 30 мин')).toBeTruthy()
     expect(screen.getAllByRole('img', { name: 'Заполнено в портале' })).toHaveLength(2)
-    expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { generativeAi: true, fictional: false, save: true, waitMinutes: 30 })
+    expect(invoke).toHaveBeenCalledWith('portal_fill_uploaded', { files: ['a.jpg', 'b.jpg'], save: true, waitMinutes: 30 })
   })
 
-  test('counts the filled files on the button: events raise it, an error group does not count, the final value stays', async () => {
-    fakeBackend()
+  test('counts the filled files: events raise it, an error group does not count, the final value stays', async () => {
+    const names = ['a.jpg', 'b.jpg', 'c.jpg']
+    fakeBackend({ start: { ...sent, total: 3, uploaded: 3, uploadedFiles: names } })
     const base = invoke.getMockImplementation()
     let finish: (value: unknown) => void = () => undefined
-    const uploaded = ['a.jpg', 'b.jpg', 'c.jpg'].map((name) => ({ path: `/r/${name}`, filename: name, status: 'uploaded', size: 2048, error: null }))
+    let sentAll = false
     invoke.mockImplementation((command: string, args?: unknown) => {
-      if (command === 'upload_queue') return Promise.resolve(uploaded)
+      if (command === 'upload_queue') {
+        return Promise.resolve(names.map((name) => ({ path: `/r/${name}`, filename: name, status: sentAll ? 'uploaded' : 'pending', size: 2048, error: null })))
+      }
+      if (command === 'upload_start') sentAll = true
       if (command === 'portal_fill_uploaded') return new Promise((resolve) => (finish = resolve))
       return base?.(command, args)
     })
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    expect(button('Заполнить')).toBeTruthy()
-    await user.click(button('Заполнить'))
-    expect((button('Заполнено 0 из 3') as HTMLButtonElement).disabled).toBe(true)
+    await user.click(button('Загрузить'))
+    expect(await screen.findByText('Заполнено 0 из 3')).toBeTruthy()
     await waitFor(() => expect(listeners.has('portal-group')).toBe(true))
     act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'running' } }))
-    expect(button('Заполнено 0 из 3')).toBeTruthy()
+    expect(screen.getByText('Заполнено 0 из 3')).toBeTruthy()
     act(() => listeners.get('portal-group')?.({ payload: { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done' } }))
-    expect(button('Заполнено 2 из 3')).toBeTruthy()
+    expect(screen.getByText('Заполнено 2 из 3')).toBeTruthy()
     act(() => listeners.get('portal-group')?.({ payload: { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', error: 'нет' } }))
-    expect(button('Заполнено 2 из 3')).toBeTruthy()
+    expect(screen.getByText('Заполнено 2 из 3')).toBeTruthy()
     finish([
       { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done', steps: [] },
       { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', steps: [], error: 'нет' },
     ])
-    // the final value stays after the run, and the button works again
-    expect(await screen.findByRole('button', { name: 'Заполнено 2 из 3' })).toBeTruthy()
-    expect((button('Заполнено 2 из 3') as HTMLButtonElement).disabled).toBe(false)
+    // the final value stays after the fill, and the Отмена button is gone
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Отмена' })).toBeNull())
+    expect(screen.getByText('Заполнено 2 из 3')).toBeTruthy()
   })
 
-  test('the counter goes back to the plain label when the list of uploaded files changes', async () => {
+  test('the counter goes away when no uploaded files are left in the list', async () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
     let names = ['a.jpg']
+    let sentNow = false
     invoke.mockImplementation((command: string, args?: unknown) => {
       if (command === 'upload_queue') {
-        return Promise.resolve(names.map((name) => ({ path: `/r/${name}`, filename: name, status: 'uploaded', size: 2048, error: null })))
+        return Promise.resolve(names.map((name) => ({ path: `/r/${name}`, filename: name, status: sentNow ? 'uploaded' : 'pending', size: 2048, error: null })))
       }
+      if (command === 'upload_start') sentNow = true
       if (command === 'portal_fill_uploaded') return Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'done', steps: [] }])
       return base?.(command, args)
     })
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(button('Заполнить'))
-    expect(await screen.findByRole('button', { name: 'Заполнено 1 из 1' })).toBeTruthy()
-    names = ['a.jpg', 'b.jpg']
+    await user.click(button('Загрузить'))
+    expect(await screen.findByText('Заполнено 1 из 1')).toBeTruthy()
+    names = []
     act(() => window.dispatchEvent(new Event('data-changed')))
-    expect(await screen.findByRole('button', { name: 'Заполнить' })).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText(/Заполнено \d+ из/)).toBeNull())
   })
 
   test('shows the skipped files after a fill with the names in a tooltip and a dash on the file', async () => {
@@ -296,7 +335,7 @@ describe('Upload page', () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('a.jpg')
-    await user.click(button('Заполнить'))
+    await user.click(button('Загрузить'))
     const line = await screen.findByText('Пропущено в портале: 1')
     expect(line.getAttribute('title')).toBe('Нет в портале (отправлены на проверку или ещё не появились):\nb.jpg')
     expect(screen.getAllByRole('img', { name: 'Заполнено в портале' })).toHaveLength(1)
@@ -400,7 +439,8 @@ describe('Upload page', () => {
     expect(invoke).toHaveBeenCalledWith('upload_prepare')
     expect(invoke).toHaveBeenCalledWith('upload_start')
     await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Выбрать все файлы' }) as HTMLInputElement).disabled).toBe(false))
-    expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(true)
+    // the files are on SFTP but the fill saved none: «Загрузить» stays on to retry the fill
+    expect((button('Загрузить') as HTMLButtonElement).disabled).toBe(false)
   })
 
   test('metadata Adobe would reject stops the run before anything is sent', async () => {
@@ -662,7 +702,7 @@ describe('Upload page with files already on SFTP', () => {
       await screen.findByText('a.jpg')
       await user.click(button('Открыть портал'))
       await waitFor(() => expect(embedCalls()).toEqual(['portal_embed_open']))
-      await user.click(button('Заполнить'))
+      await user.click(button('Загрузить'))
       await screen.findByRole('button', { name: 'Отмена' })
       rerender(<UploadPage active={false} navigate={() => undefined} />)
       await new Promise((resolve) => setTimeout(resolve, 30))

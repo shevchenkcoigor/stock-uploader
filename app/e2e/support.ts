@@ -79,7 +79,7 @@ export function storedFiles() {
   if (!existsSync(database)) return []
   return withDatabase(true, (db) =>
     db
-      .prepare('SELECT filename, title, keywords, category, status, content_type FROM files ORDER BY filename')
+      .prepare('SELECT filename, title, keywords, category, status, content_type, generative_ai, fictional FROM files ORDER BY filename')
       .all()
       .map((row) => ({
         filename: String(row.filename),
@@ -87,6 +87,8 @@ export function storedFiles() {
         category: String(row.category),
         status: String(row.status),
         contentType: String(row.content_type),
+        generativeAi: Number(row.generative_ai) === 1,
+        fictional: Number(row.fictional) === 1,
         keywords: JSON.parse(String(row.keywords)) as string[],
       })),
   )
@@ -97,6 +99,11 @@ export const statuses = () => storedFiles().map((file) => file.status)
 /** Puts the files a portal fill marked `filled` back to `uploaded`, so the next fill takes them again. */
 export function unfillFiles(): void {
   withDatabase(false, (db) => db.exec("UPDATE files SET status = 'uploaded' WHERE status = 'filled'"))
+}
+
+/** Puts the uploaded and filled files back to `pending`, so the next upload sends them again and fills the portal for them. */
+export function requeueFiles(): void {
+  withDatabase(false, (db) => db.exec("UPDATE files SET status = 'pending' WHERE status IN ('uploaded', 'filled')"))
 }
 
 /** Marks every uploaded file `filled`, as a saved portal fill would, so a case need not run one first. */

@@ -1,5 +1,5 @@
 // The Upload page against the local SFTP server: progress bars, the per-file and select-all checkboxes, marking
-// files as submitted, the «Портал» column and the summary of a failed portal fill.
+// files as submitted, the «Портал» column and the summary of the portal fill that follows an upload and fails.
 import { $$, browser, expect } from '@wdio/globals'
 import { pictureNames } from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
@@ -101,21 +101,11 @@ describe('the Upload page', () => {
     await expect(fileBox(FIRST)).not.toBeSelected()
   })
 
-  it('keeps the Generative AI options of the portal fill consistent', async () => {
-    // fresh lookups: a chain kept in a constant here resolved to the neighbouring checkbox on every platform
-    const ai = () => field('Generative AI')
-    const fictional = () => field('Вымышленные люди и объекты')
-    await expect(ai()).toBeSelected()
-    await expect(fictional()).toBeEnabled()
-    await ai().click()
-    await expect(fictional()).toBeDisabled()
-    await ai().click()
-    await expect(fictional()).toBeEnabled()
-  })
-
-  it('shows a summary of the errors when the portal fill cannot start, without marking any file', async () => {
-    // the portal is not open in this spec (neither the panel nor a window), so the fill fails as a whole
-    await button('Заполнить').click()
+  it('has no portal ticks or fill button; the fill after the upload failed as a whole, without marking any file', async () => {
+    // the ticks are per file, in the Describe card; the fill runs by itself after an upload
+    await expect(button('Заполнить')).not.toBeExisting()
+    await expect(field('Generative AI')).not.toBeExisting()
+    // the portal is not open in this spec (neither the panel nor a window), so the fill that follows the upload fails
     await expectText('Ошибок: 1 группа')
     await expect(visiblePage().$('ul')).not.toBeExisting()
     await visiblePage().$('button=Показать').click()
@@ -123,6 +113,7 @@ describe('the Upload page', () => {
     await visiblePage().$('button=Скрыть').click()
     await expect(visiblePage().$('ul')).not.toBeExisting()
     for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
+    expect(statuses()).toEqual(['uploaded', 'uploaded'])
     await screenshot('upload-portal-error')
   })
 

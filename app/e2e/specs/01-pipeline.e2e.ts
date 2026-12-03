@@ -264,7 +264,8 @@ describe('the pipeline, from scan to «submitted»', () => {
       expect(text).toContain(`<rdf:li xml:lang="x-default">${file.title}</rdf:li>`)
       for (const keyword of file.keywords) expect(text).toContain(`<rdf:li>${keyword}</rdf:li>`)
     }
-    await expect(button('Загрузить')).toBeDisabled()
+    // the files wait for the portal fill (none is open here), and the button stays on to retry it
+    await expect(button('Загрузить')).toBeEnabled()
     await expect(visiblePage().$('input[aria-label="Выбрать все файлы"]')).toBeEnabled()
     await screenshot('upload-done')
   })

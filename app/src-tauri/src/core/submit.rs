@@ -91,7 +91,7 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(statuses, ["submitted", "uploaded", "pending", "submitted", "invalid", "submitted"]);
-        let left = crate::core::portal::uploaded_groups(&conn).unwrap();
+        let left = crate::core::portal::uploaded_groups(&conn, None).unwrap();
         assert_eq!(left.iter().map(|g| g.files.len()).sum::<usize>(), 1);
     }
 }
