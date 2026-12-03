@@ -5,6 +5,8 @@ var StockPortalBundle = (function(exports) {
 		tiles: "[data-t=\"assets-content-grid\"] [role=\"option\"]",
 		thumbnail: "img[alt=\"thumbnail\"]",
 		pagination: "[data-t=\"core-pagination\"]",
+		paginationLinks: "[data-t=\"core-pagination\"] ul.the-paginator-list a",
+		currentPage: "a.blue.bleu-de-france-text",
 		label: "label",
 		checkbox: "input[type=\"checkbox\"]",
 		sidePanel: "[data-t=\"content-side-panel\"]",
@@ -25,6 +27,9 @@ var StockPortalBundle = (function(exports) {
 		photo: "Photos",
 		illustration: "Illustrations"
 	};
+	var NEXT_PAGE_TEXT = "Next";
+	var PREV_PAGE_TEXT = "Prev";
+	var PAGE_NUMBER = /^\d+$/;
 	var SELECT_ALL_TEXT = "Select All";
 	/** Thumbnail file names look like `220_F_<file id>_<hash>.jpg`. */
 	var THUMBNAIL_ID = /\/\d+_F_(\d+)_[^/?]+\.jpg(?:\?|$)/;
@@ -121,6 +126,20 @@ var StockPortalBundle = (function(exports) {
 		const match = FOOTER_IDS_TEXT.exec(text);
 		return match ? match[1].split(",").map((id) => id.trim()) : null;
 	}
+	/** Null when the page has no paginator at all: then the files are on a single page. */
+	function locatePaginator(doc) {
+		const links = Array.from(doc.querySelectorAll(SELECTORS.paginationLinks));
+		if (links.length === 0) return null;
+		const textOf = (link) => link.textContent?.trim() ?? "";
+		const byText = (text) => links.find((link) => textOf(link) === text) ?? null;
+		const currentText = links.find((link) => link.matches(SELECTORS.currentPage))?.textContent?.trim() ?? "";
+		return {
+			current: PAGE_NUMBER.test(currentText) ? Number(currentText) : null,
+			next: byText(NEXT_PAGE_TEXT),
+			prev: byText(PREV_PAGE_TEXT),
+			pageLink: (page) => byText(String(page))
+		};
+	}
 	function locatePortal(doc) {
 		const tiles = Array.from(doc.querySelectorAll(SELECTORS.tiles)).map(tileOf).filter((tile) => tile !== null);
 		const generativeAi = doc.querySelector(SELECTORS.generativeAi);
@@ -190,7 +209,53 @@ var StockPortalBundle = (function(exports) {
 			await sleep(pollMs);
 		}
 	}
+	// src/portal/pages.ts
+	/** Far above any real number of pages (3 digits fit the portal's own "go to page" box); stops a runaway loop. */
+	var MAX_PAGE_STEPS = 1e3;
+	var tilesKey = (doc) => locatePortal(doc).tiles.map((tile) => tile.fileId).join();
+	var currentPage = (doc) => locatePaginator(doc)?.current ?? null;
+	async function clickAndWait(doc, link, timing) {
+		throwIfCancelled(timing.cancel);
+		const before = tilesKey(doc);
+		const pageBefore = currentPage(doc);
+		link.click();
+		let last = "";
+		let since = Date.now();
+		const settled = () => {
+			const key = tilesKey(doc);
+			const page = currentPage(doc);
+			if (key === "" || key === before || pageBefore !== null && page === pageBefore) return false;
+			const signature = `${page}|${key}`;
+			if (signature !== last) {
+				last = signature;
+				since = Date.now();
+			}
+			return Date.now() - since >= timing.stableMs;
+		};
+		if (!await waitFor(settled, timing.pageMs, timing.pollMs, timing.cancel)) throw new Error("портал не показал другую страницу списка файлов");
+	}
+	/** Opens the next page; false on the last page or without a paginator. */
+	async function goToNextPage(doc, timing) {
+		const next = locatePaginator(doc)?.next;
+		if (!next) return false;
+		await clickAndWait(doc, next, timing);
+		return true;
+	}
+	/** Opens page 1 (nothing to do without a paginator or on the first page). */
+	async function goToFirstPage(doc, timing) {
+		for (let step = 0; step < MAX_PAGE_STEPS; step++) {
+			const paginator = locatePaginator(doc);
+			if (!paginator || paginator.prev === null || paginator.current === 1) return;
+			await clickAndWait(doc, paginator.pageLink(1) ?? paginator.prev, timing);
+		}
+		throw new Error("не удалось вернуться на первую страницу портала");
+	}
 	// src/portal/select.ts
+	/**
+	* Start of the error for wanted files that are not in the portal. The Rust side recognises it (a group waiting
+	* for its files is tried again later), and so does `portalError.ts`: change all three together.
+	*/
+	var FILES_MISSING_TEXT = "в портале нет файлов";
 	var selectedIds = (doc) => locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId).sort();
 	var waitUntil = async (test, timing) => await waitFor(() => test() || null, timing.settleMs, timing.pollMs, timing.cancel) !== null;
 	var tileById = (doc, fileId) => locatePortal(doc).tiles.find((tile) => tile.fileId === fileId);
@@ -223,18 +288,11 @@ var StockPortalBundle = (function(exports) {
 		return name;
 	}
 	/**
-	* Selects exactly `names` on the current portal page only; rejects with a readable Error.
-	* Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
-	* Names already in `cache` are not probed again; a cached id counts only while its tile is on the page.
-	* `modifiers` remembers which modifier key adds a tile, so the next group does not search again.
-	* With `skipped` given, names not found on the page are pushed into it instead of failing, unless none is
-	* found at all (then the same error as without it, so a wrong page is still retried).
-	* Resolves to the ids of the selected files. Never touches Submit or Delete.
+	* Finds which of `names` are on the current portal page, selecting tiles one by one to read their names from
+	* the footer (tiles show none). Names already in `cache` are not probed again; a cached id counts only while
+	* its tile is on the page. Stops probing as soon as every name is found. Leaves some tile selected.
 	*/
-	async function selectFiles(doc, names, steps, timing = {
-		settleMs: 1500,
-		pollMs: 50
-	}, cache = /* @__PURE__ */ new Map(), modifiers = {}, skipped = null) {
+	async function findOnPage(doc, names, steps, timing, cache) {
 		const tiles = locatePortal(doc).tiles;
 		const idsByName = /* @__PURE__ */ new Map();
 		const ambiguous = /* @__PURE__ */ new Set();
@@ -253,14 +311,15 @@ var StockPortalBundle = (function(exports) {
 			if (idsByName.has(name)) ambiguous.add(name);
 			else idsByName.set(name, tile.fileId);
 		}
-		const missing = names.filter((name) => !idsByName.has(name));
-		if (missing.length > 0 && (skipped === null || idsByName.size === 0)) throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(", ")}`);
-		if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(", ")}`);
-		if (skipped !== null) skipped.push(...missing);
-		const wanted = new Set(idsByName.values());
-		await applySelection(doc, [...wanted], steps, timing, modifiers);
-		steps.push(`выбрано файлов: ${wanted.size}`);
-		return [...wanted];
+		return {
+			idsByName,
+			ambiguous
+		};
+	}
+	/** Selects exactly the tiles `ids` of the current page (see `applySelection`); never touches Submit or Delete. */
+	async function selectIds(doc, ids, steps, timing, modifiers) {
+		await applySelection(doc, ids, steps, timing, modifiers);
+		steps.push(`выбрано файлов: ${ids.length}`);
 	}
 	var MODIFIER_ORDER = [
 		"metaKey",
@@ -514,22 +573,8 @@ var StockPortalBundle = (function(exports) {
 		if (wrong !== null) throw new Error(`после Save work портал показывает другое. ${wrong}`);
 		if (shown.length < ids.length) steps.push("после Save work в панели осталась часть файлов, значения проверены");
 	}
-	/**
-	* Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
-	* `skipped` receives the names left out when `skipMissing` is set.
-	* `cache` keeps the names learned while selecting files, so a later group does not probe again.
-	*/
-	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING, cache = /* @__PURE__ */ new Map(), modifiers = {}, skipped = []) {
-		throwIfCancelled(timing.cancel);
-		const page = preflightPage(doc);
-		if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(", ")}`);
-		const selectTiming = {
-			settleMs: timing.settleMs,
-			pollMs: timing.pollMs,
-			cancel: timing.cancel
-		};
-		const ids = options.files ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers, options.skipMissing ? skipped : null) : locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId);
-		if (skipped.length > 0) steps.push(`пропущено ${skipped.length}: нет в портале`);
+	/** Fills the panel for the files `ids` selected on the current page; with `options.save` also saves them. */
+	async function fillIds(doc, options, ids, steps, timing) {
 		if (ids.length === 0) throw new Error("в портале не выбран ни один файл");
 		await waitSettled(doc, ids, timing);
 		const panel = preflightPanel(doc);
@@ -562,9 +607,72 @@ var StockPortalBundle = (function(exports) {
 			await recheckAfterSave(doc, options, ids, timing, steps);
 		}
 	}
+	/**
+	* Fills the named files wherever they are in the paginated list. The search starts on page 1 and goes on with
+	* `Next` until every file is found or the last page is done. A selection may not survive a page change, so the
+	* files of each page are selected, filled and saved before the next page is opened. Ends on the last page visited.
+	*/
+	async function fillAcrossPages(doc, options, steps, timing, cache, modifiers, skipped) {
+		const selectTiming = {
+			settleMs: timing.settleMs,
+			pollMs: timing.pollMs,
+			cancel: timing.cancel
+		};
+		const pageTiming = {
+			pageMs: timing.panelMs,
+			pollMs: timing.pollMs,
+			stableMs: timing.stableMs,
+			cancel: timing.cancel
+		};
+		const paged = locatePaginator(doc) !== null;
+		let remaining = [...options.files];
+		let filled = 0;
+		let pages = 0;
+		await goToFirstPage(doc, pageTiming);
+		for (;;) {
+			pages++;
+			const { idsByName, ambiguous } = await findOnPage(doc, remaining, steps, selectTiming, cache);
+			if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(", ")}`);
+			if (idsByName.size > 0) {
+				const ids = [...new Set(idsByName.values())];
+				if (paged) steps.push(`страница портала ${pages}: найдено файлов ${idsByName.size}`);
+				await selectIds(doc, ids, steps, selectTiming, modifiers);
+				await fillIds(doc, options, ids, steps, timing);
+				filled += idsByName.size;
+				remaining = remaining.filter((name) => !idsByName.has(name));
+			}
+			if (remaining.length === 0 || !await goToNextPage(doc, pageTiming)) break;
+		}
+		if (remaining.length === 0) return;
+		if (!options.skipMissing || filled === 0) {
+			const where = paged ? `просмотрено страниц: ${pages}` : "ищу только на текущей странице";
+			throw new Error(`${FILES_MISSING_TEXT} (${where}): ${remaining.join(", ")}`);
+		}
+		skipped.push(...remaining);
+		steps.push(`пропущено ${skipped.length}: нет в портале`);
+	}
+	/**
+	* Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+	* `skipped` receives the names left out when `skipMissing` is set.
+	* `cache` keeps the names learned while selecting files, so a later group does not probe again.
+	*/
+	async function fillSelected(doc, options, steps, timing = DEFAULT_TIMING, cache = /* @__PURE__ */ new Map(), modifiers = {}, skipped = []) {
+		throwIfCancelled(timing.cancel);
+		const page = preflightPage(doc);
+		if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(", ")}`);
+		const files = options.files;
+		if (files) {
+			await fillAcrossPages(doc, {
+				...options,
+				files
+			}, steps, timing, cache, modifiers, skipped);
+			return;
+		}
+		await fillIds(doc, options, locatePortal(doc).tiles.filter((tile) => tile.selected).map((tile) => tile.fileId), steps, timing);
+	}
 	// src/portal/inject.ts
 	/** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
-	var PORTAL_VERSION = 4;
+	var PORTAL_VERSION = 5;
 	var idleJob = () => ({
 		jobId: "",
 		status: "idle",
@@ -578,7 +686,7 @@ var StockPortalBundle = (function(exports) {
 		const names = /* @__PURE__ */ new Map();
 		const modifiers = {};
 		return {
-			version: 4,
+			version: 5,
 			run(options) {
 				cancel.cancelled = true;
 				const flag = { cancelled: false };
@@ -625,7 +733,7 @@ var StockPortalBundle = (function(exports) {
 	*/
 	function install(target, doc) {
 		const existing = target.__stockPortal;
-		if (existing && existing.version === 4) return;
+		if (existing && existing.version === 5) return;
 		if (existing && isRunning(existing)) return;
 		target.__stockPortal = createPortal(doc);
 	}

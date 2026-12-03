@@ -26,6 +26,7 @@ pub struct FillOptions<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<&'a [String]>,
     /// Select the names that are on the page and report the others in `skipped` instead of failing.
+    /// With `files` and `skip_missing=false`, pages before the missing file may already be filled and saved before the error.
     pub skip_missing: bool,
 }
 
@@ -150,7 +151,7 @@ pub fn parse_state(callback_value: &str) -> Result<PortalState, String> {
 }
 
 /// Start of the error that the page script gives when the files are not on the current Uploads page.
-const FILES_MISSING_PREFIX: &str = "на текущей странице портала нет файлов";
+const FILES_MISSING_PREFIX: &str = "в портале нет файлов";
 /// Start of the error that the page script gives when the page is not the expected one.
 const WRONG_PAGE_PREFIX: &str = "не та страница портала";
 
@@ -558,7 +559,7 @@ mod tests {
 
     #[test]
     fn next_step_decides_cancel_deadline_and_attempt_cap() {
-        let missing = Some("на текущей странице портала нет файлов: a");
+        let missing = Some("в портале нет файлов: a");
         let page = Some("не та страница портала, не найдено: a");
         let early = Duration::from_secs(10);
         assert_eq!(next_step(missing, true, 5, early, 1), Next::Cancel);
@@ -590,25 +591,19 @@ mod tests {
         assert_eq!(finish_notification(&ok, 0).1, "Портал заполнен: 2 групп, 5 файлов");
         let cancelled = [GroupOutcome { files: 2, skipped: 0, error: Some(CANCELLED) }];
         assert_eq!(finish_notification(&cancelled, 5).1, "Заполнение отменено");
-        let missing = [GroupOutcome {
-            files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
-        }];
+        let missing = [GroupOutcome { files: 1, skipped: 0, error: Some("в портале нет файлов: a") }];
         assert_eq!(finish_notification(&missing, 5).1, "Не появились файлы: групп 1, за 5 мин; заполнено групп: 0");
         let mixed = [
-            GroupOutcome {
-                files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
-            },
+            GroupOutcome { files: 1, skipped: 0, error: Some("в портале нет файлов: a") },
             GroupOutcome { files: 4, skipped: 0, error: None },
         ];
         assert_eq!(finish_notification(&mixed, 5).1, "Не появились файлы: групп 1, за 5 мин; заполнено групп: 1");
         let hard_after_missing = [
-            GroupOutcome {
-                files: 1, skipped: 0, error: Some("на текущей странице портала нет файлов: a")
-            },
+            GroupOutcome { files: 1, skipped: 0, error: Some("в портале нет файлов: a") },
             GroupOutcome { files: 4, skipped: 0, error: Some("сбой") },
         ];
         assert_eq!(finish_notification(&hard_after_missing, 5).1, "Ошибка заполнения портала: сбой");
-        assert!(finish_notification(&missing, 0).1.starts_with("Ошибка заполнения портала: на текущей"));
+        assert!(finish_notification(&missing, 0).1.starts_with("Ошибка заполнения портала: в портале нет"));
         let other = [GroupOutcome { files: 1, skipped: 0, error: Some("сбой") }];
         assert_eq!(finish_notification(&other, 5).1, "Ошибка заполнения портала: сбой");
     }
@@ -617,13 +612,13 @@ mod tests {
     fn waiting_event_has_its_own_status() {
         let files = vec!["a.jpg".to_string()];
         assert_eq!(serde_json::to_value(group_waiting("Food", "photo", &files)).unwrap()["status"], "waiting");
-        assert!(is_files_missing_error("на текущей странице портала нет файлов: a"));
+        assert!(is_files_missing_error("в портале нет файлов: a"));
         assert!(!is_files_missing_error("не та страница портала"));
     }
 
     #[test]
     fn retryable_errors_are_only_the_not_yet_listed_ones() {
-        assert!(is_retryable_error("на текущей странице портала нет файлов (ищу только на ней): a.jpg"));
+        assert!(is_retryable_error("в портале нет файлов (ищу только на текущей странице): a.jpg"));
         assert!(is_retryable_error("не та страница портала, не найдено: a.jpg"));
         assert!(!is_retryable_error("категория не найдена"));
         assert!(!is_retryable_error(""));

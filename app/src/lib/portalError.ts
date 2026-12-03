@@ -33,7 +33,7 @@ export function portalReason(error: string | null | undefined, waitMinutes?: num
   if (full === '') return make('error', 'ошибка')
   if (full === CANCELLED) return make('cancelled', 'отменено')
   if (starts(UNCHECKED_PREFIX)) return make('unchecked', 'не проверено: прогон остановлен')
-  if (starts('на текущей странице портала нет файлов')) {
+  if (starts('в портале нет файлов')) {
     return make('error', waitMinutes ? `не найден за ${waitMinutes} мин` : 'не найден на странице портала')
   }
   if (starts('не та страница портала')) return make('error', 'не та страница портала')

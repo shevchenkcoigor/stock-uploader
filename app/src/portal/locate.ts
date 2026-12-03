@@ -74,6 +74,9 @@ const SELECTORS = {
   tiles: '[data-t="assets-content-grid"] [role="option"]',
   thumbnail: 'img[alt="thumbnail"]',
   pagination: '[data-t="core-pagination"]',
+  // the controls are `<a>` without href (the portal handles the click); only the current page has these classes
+  paginationLinks: '[data-t="core-pagination"] ul.the-paginator-list a',
+  currentPage: 'a.blue.bleu-de-france-text',
   label: 'label',
   checkbox: 'input[type="checkbox"]',
   sidePanel: '[data-t="content-side-panel"]',
@@ -93,6 +96,10 @@ const SELECTORS = {
  * (`1`, `2` in the fixture) were never checked against the real portal.
  */
 const CONTENT_TYPE_TEXT: Readonly<Record<ContentType, string>> = { photo: 'Photos', illustration: 'Illustrations' }
+
+const NEXT_PAGE_TEXT = 'Next'
+const PREV_PAGE_TEXT = 'Prev'
+const PAGE_NUMBER = /^\d+$/
 
 const SELECT_ALL_TEXT = 'Select All'
 /** Thumbnail file names look like `220_F_<file id>_<hash>.jpg`. */
@@ -199,6 +206,34 @@ export function footerFileIds(doc: Document): string[] | null {
   const text = doc.querySelector(SELECTORS.fileIds)?.textContent?.trim() ?? ''
   const match = FOOTER_IDS_TEXT.exec(text)
   return match ? match[1].split(',').map((id) => id.trim()) : null
+}
+
+/**
+ * The paginator of the uploads page. `Prev` is absent on the first page and `Next` on the last, so a missing
+ * link means there is no such page. Not every page number is always listed, hence `next` rather than numbers.
+ */
+export interface Paginator {
+  /** Number of the current page; null when the list marks none. */
+  readonly current: number | null
+  readonly next: HTMLElement | null
+  readonly prev: HTMLElement | null
+  /** The link of page `page`, when the list shows it. */
+  pageLink: (page: number) => HTMLElement | null
+}
+
+/** Null when the page has no paginator at all: then the files are on a single page. */
+export function locatePaginator(doc: Document): Paginator | null {
+  const links = Array.from(doc.querySelectorAll<HTMLElement>(SELECTORS.paginationLinks))
+  if (links.length === 0) return null
+  const textOf = (link: HTMLElement): string => link.textContent?.trim() ?? ''
+  const byText = (text: string): HTMLElement | null => links.find((link) => textOf(link) === text) ?? null
+  const currentText = links.find((link) => link.matches(SELECTORS.currentPage))?.textContent?.trim() ?? ''
+  return {
+    current: PAGE_NUMBER.test(currentText) ? Number(currentText) : null,
+    next: byText(NEXT_PAGE_TEXT),
+    prev: byText(PREV_PAGE_TEXT),
+    pageLink: (page) => byText(String(page)),
+  }
 }
 
 export function locatePortal(doc: Document): PortalElements {

@@ -2,9 +2,9 @@
 import { expect, it } from 'vitest'
 import { waitFor } from './wait'
 import FIXTURE from './__fixtures__/uploads-page.html?raw'
-import { selectFiles } from './select'
+import { findOnPage, selectIds } from './select'
 
-it('selectFiles reads the footer that was queued behind a stall of the main thread', async () => {
+it('findOnPage reads the footer that was queued behind a stall of the main thread', async () => {
   document.body.innerHTML = FIXTURE
   const footer = () => document.querySelector('[data-t="asset-sidebar-footer-file-ids"]') as HTMLElement
   const tiles = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
@@ -25,7 +25,9 @@ it('selectFiles reads the footer that was queued behind a stall of the main thre
       }, 3)
     }),
   )
-  await selectFiles(document, ['n1.jpeg'], [], { settleMs: 60, pollMs: 5 })
+  const timing = { settleMs: 60, pollMs: 5 }
+  const found = await findOnPage(document, ['n1.jpeg'], [], timing, new Map())
+  await selectIds(document, [...found.idsByName.values()], [], timing, {})
   expect(tiles[1].getAttribute('aria-selected')).toBe('true')
 })
 

@@ -1,6 +1,7 @@
 // Portal fill against the fake uploads page (`fake-portal.ts`), which the test build opens instead of Adobe's
 // through STOCK_E2E_PORTAL_URL: file type and category per group, files the portal does not list, a group that
-// has no file there yet and is tried again after a reload, Save work, and the «Портал» column.
+// has no file there yet and is tried again after a reload, files on the later pages of the paginated list, Save
+// work, and the «Портал» column.
 import { browser, expect } from '@wdio/globals'
 import { portalPort } from '../environment.ts'
 import { portalControl } from '../fake-portal.ts'
@@ -58,7 +59,10 @@ describe('the portal fill', () => {
     await expectText('Загружено: 2 из 2, ошибок: 0')
   })
 
-  after(() => server?.close())
+  after(async () => {
+    await portal.reset([FIRST]) // the next spec file gets the plain one-page list
+    await server?.close()
+  })
   afterEach(expectNoPageErrors)
 
   it('opens the portal window on the fake page', async () => {
@@ -109,5 +113,27 @@ describe('the portal fill', () => {
       { names: [SECOND], type: 'Illustrations', category: 'Buildings and Architecture', generativeAi: true, fictional: true },
     ])
     await screenshot('portal-filled')
+  })
+
+  it('finds the files on pages 2 and 3 of the list and fills each page on its own', async () => {
+    await setGroup(SECOND, '1', 'photo')
+    // 2 tiles per page: three fillers, then our files: page 1 = fillers, page 2 = first.jpg, page 3 = second.jpg
+    await portal.reset([FIRST, SECOND], [], { pageSize: 2, fillers: 3 })
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+
+    await fillButton().click()
+    // the selection does not survive a page change, so the group is saved page by page
+    await browser.waitUntil(async () => (await portal.state()).saved.length === 2, { timeout: 60_000 })
+    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2')
+    await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
+    await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('заполнен'))
+
+    const { saved, loads } = await portal.state()
+    expect(loads).toBe(1) // both files were found by paging, no reload
+    expect(saved).toEqual([
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+      { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+    ])
+    await screenshot('portal-paged')
   })
 })

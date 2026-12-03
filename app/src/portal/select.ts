@@ -13,6 +13,12 @@ export interface SelectTiming {
   readonly cancel?: CancelFlag
 }
 
+/**
+ * Start of the error for wanted files that are not in the portal. The Rust side recognises it (a group waiting
+ * for its files is tried again later), and so does `portalError.ts`: change all three together.
+ */
+export const FILES_MISSING_TEXT = 'в портале нет файлов'
+
 const selectedIds = (doc: Document): string[] =>
   locatePortal(doc)
     .tiles.filter((tile) => tile.selected)
@@ -60,24 +66,25 @@ async function nameOf(doc: Document, fileId: string, timing: SelectTiming): Prom
   return name
 }
 
+export interface PageMatch {
+  /** Wanted name -> file id, for the names whose tile is on the page. */
+  readonly idsByName: ReadonlyMap<string, string>
+  /** Names that more than one tile of the page carries. */
+  readonly ambiguous: ReadonlySet<string>
+}
+
 /**
- * Selects exactly `names` on the current portal page only; rejects with a readable Error.
- * Tiles show no file name, so names are found by selecting tiles one by one and reading the footer.
- * Names already in `cache` are not probed again; a cached id counts only while its tile is on the page.
- * `modifiers` remembers which modifier key adds a tile, so the next group does not search again.
- * With `skipped` given, names not found on the page are pushed into it instead of failing, unless none is
- * found at all (then the same error as without it, so a wrong page is still retried).
- * Resolves to the ids of the selected files. Never touches Submit or Delete.
+ * Finds which of `names` are on the current portal page, selecting tiles one by one to read their names from
+ * the footer (tiles show none). Names already in `cache` are not probed again; a cached id counts only while
+ * its tile is on the page. Stops probing as soon as every name is found. Leaves some tile selected.
  */
-export async function selectFiles(
+export async function findOnPage(
   doc: Document,
   names: readonly string[],
   steps: string[],
-  timing: SelectTiming = { settleMs: 1500, pollMs: 50 },
-  cache: NameCache = new Map(),
-  modifiers: ModifierMemory = {},
-  skipped: string[] | null = null,
-): Promise<string[]> {
+  timing: SelectTiming,
+  cache: NameCache,
+): Promise<PageMatch> {
   const tiles = locatePortal(doc).tiles
   const idsByName = new Map<string, string>()
   const ambiguous = new Set<string>()
@@ -96,17 +103,19 @@ export async function selectFiles(
     if (idsByName.has(name)) ambiguous.add(name)
     else idsByName.set(name, tile.fileId)
   }
-  const missing = names.filter((name) => !idsByName.has(name))
-  if (missing.length > 0 && (skipped === null || idsByName.size === 0)) {
-    throw new Error(`на текущей странице портала нет файлов (ищу только на ней): ${missing.join(', ')}`)
-  }
-  if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(', ')}`)
-  if (skipped !== null) skipped.push(...missing)
+  return { idsByName, ambiguous }
+}
 
-  const wanted = new Set(idsByName.values())
-  await applySelection(doc, [...wanted], steps, timing, modifiers)
-  steps.push(`выбрано файлов: ${wanted.size}`)
-  return [...wanted]
+/** Selects exactly the tiles `ids` of the current page (see `applySelection`); never touches Submit or Delete. */
+export async function selectIds(
+  doc: Document,
+  ids: readonly string[],
+  steps: string[],
+  timing: SelectTiming,
+  modifiers: ModifierMemory,
+): Promise<void> {
+  await applySelection(doc, ids, steps, timing, modifiers)
+  steps.push(`выбрано файлов: ${ids.length}`)
 }
 
 type Modifier = 'metaKey' | 'ctrlKey' | 'shiftKey'
