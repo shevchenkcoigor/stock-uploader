@@ -246,6 +246,17 @@ function page(shown: Stored[], generation: number, pageSize: number): string {
 </body></html>`
 }
 
+const SIGNIN_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Fake sign-in</title></head>
+<body><h1>Sign in</h1>
+<script>
+const generation = GENERATION
+setInterval(async () => {
+  const now = await (await fetch('/__control/generation', { method: 'POST' })).json()
+  if (now !== generation) location.assign('/uploads')
+}, 300)
+</script></body></html>`
+
 export interface FakePortal {
   port: number
   close(): Promise<void>
@@ -264,6 +275,7 @@ export async function startFakePortal(): Promise<FakePortal> {
   let loads = 0
   let generation = 0
   let ready = 0
+  let signedIn = true
   let saved: Saved[] = []
 
   const server: Server = createServer((request, response) => {
@@ -280,7 +292,19 @@ export async function startFakePortal(): Promise<FakePortal> {
         response.statusCode = status
         response.end()
       }
+      if (url.pathname === '/signin' && request.method === 'GET') {
+        // the sign-in page: the app takes a path with «signin» for a login; a reset sends it on to the uploads page
+        response.setHeader('Content-Type', 'text/html; charset=utf-8')
+        response.end(SIGNIN_PAGE.replace('GENERATION', String(generation)))
+        return
+      }
       if (url.pathname === '/uploads' && request.method === 'GET') {
+        if (!signedIn) {
+          response.statusCode = 302
+          response.setHeader('Location', '/signin')
+          response.end()
+          return
+        }
         loads += 1
         const names = loads === 1 ? visible : [...visible, ...later]
         response.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -314,6 +338,7 @@ export async function startFakePortal(): Promise<FakePortal> {
             }))
             loads = 0
             ready = 0
+            signedIn = true
             generation += 1
             saved = []
             for (const file of stored) file.values = { type: 'Photos', category: '', generativeAi: false, fictional: false }
@@ -326,6 +351,9 @@ export async function startFakePortal(): Promise<FakePortal> {
             saved.push({ names: files.map((file) => file.name).sort(), ...values })
             return json({})
           }
+          case '/__control/signin':
+            signedIn = !(JSON.parse(text) as { on: boolean }).on
+            return json({})
           case '/__control/ready':
             ready += 1
             return json({})
@@ -369,6 +397,8 @@ export function portalControl(port: number) {
      */
     reset: async (visible: string[], later: string[] = [], paging?: { pageSize: number; fillers: number }) =>
       void (await call('reset', { visible, later, ...paging })),
+    /** While `on`, the uploads page redirects to a sign-in page (as the real portal does for a signed-out user); a reset ends it. */
+    signedOut: async (on: boolean) => void (await call('signin', { on })),
     state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number },
   }
 }

@@ -289,7 +289,7 @@ export function UploadPage({ active }: PageProps) {
       ? `Заполнено ${filledCount} из ${fillRun.total}`
       : 'Заполнить'
 
-  // the portal window does the work; this only asks for it and shows what came back
+  // the backend fills in the open portal or a background window; this only asks for it and shows what came back
   const fillPortal = async () => {
     setFilling(true)
     setFillRun({ total: uploadedNames.length, signature: uploadedSignature })
@@ -451,7 +451,7 @@ export function UploadPage({ active }: PageProps) {
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <button type="button" className={secondary} disabled={filling} title="Заполнит в открытом портале все загруженные файлы по их категориям, без отправки на проверку" onClick={() => void fillPortal()}>
+            <button type="button" className={secondary} disabled={filling} title="Заполнит в фоне все загруженные файлы по категориям, без отправки на проверку; открытый портал не нужен" onClick={() => void fillPortal()}>
               {fillLabel}
             </button>
             {filling && (

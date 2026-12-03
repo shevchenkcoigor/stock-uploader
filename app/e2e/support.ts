@@ -286,7 +286,7 @@ export async function reloadPage() {
  * Choosing the window ourselves also stops the service from asking the app for its windows before element
  * commands: that needs its frontend plugin and otherwise waits 5 s every time.
  */
-async function switchToAppWindow() {
+export async function switchToAppWindow() {
   const portalOrigin = `http://127.0.0.1:${portalPort()}`
   const handles = await browser.getWindowHandles()
   for (const handle of handles) {
@@ -336,4 +336,25 @@ export async function scanCaptionApprove() {
   await button('Approve (1)').click()
   await expectText('Одобрено: 1')
   await expect(button('Approve (1)')).not.toBeExisting()
+}
+
+/** Handles of the windows that show the fake portal (the visible portal window, or a background one). */
+export async function portalHandles(): Promise<string[]> {
+  const portalOrigin = `http://127.0.0.1:${portalPort()}`
+  const found: string[] = []
+  for (const handle of await browser.getWindowHandles()) {
+    await browser.switchToWindow(handle)
+    if ((await browser.getUrl()).startsWith(portalOrigin)) found.push(handle)
+  }
+  await switchToAppWindow()
+  return found
+}
+
+/** Closes every portal window an earlier spec left open, so a fill starts with no portal. */
+export async function closePortalWindows(): Promise<void> {
+  for (const handle of await portalHandles()) {
+    await browser.switchToWindow(handle)
+    await browser.closeWindow()
+  }
+  await switchToAppWindow()
 }

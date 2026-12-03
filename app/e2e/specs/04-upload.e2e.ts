@@ -1,15 +1,18 @@
 // The Upload page against the local SFTP server: progress bars, the per-file and select-all checkboxes, marking
 // files as submitted, the «Портал» column and the summary of a failed portal fill.
 import { $$, browser, expect } from '@wdio/globals'
-import { pictureNames } from '../environment.ts'
+import { pictureNames, portalPort } from '../environment.ts'
+import { portalControl } from '../fake-portal.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
+  closePortalWindows,
   expectNoPageErrors,
   expectText,
   field,
   openPage,
   pointAtServer,
+  portalHandles,
   progressSeries,
   recordProgress,
   rowOf,
@@ -113,17 +116,24 @@ describe('the Upload page', () => {
     await expect(fictional()).toBeEnabled()
   })
 
-  it('shows a summary of the errors when the portal fill cannot start, without marking any file', async () => {
-    // the portal is not open in this spec (neither the panel nor a window), so the fill fails as a whole
+  it('shows a summary of the errors when the portal is not signed in, opens the portal window, and marks no file', async () => {
+    // no portal is open: the fill uses the background window, the fake portal sends it to its sign-in page
+    await closePortalWindows()
+    const portal = portalControl(portalPort())
+    await portal.signedOut(true)
     await button('Заполнить').click()
     await expectText('Ошибок: 1 группа')
     await expect(visiblePage().$('ul')).not.toBeExisting()
     await visiblePage().$('button=Показать').click()
-    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('окно портала не открыто'))
+    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('Вы не вошли в портал Adobe Stock'))
     await visiblePage().$('button=Скрыть').click()
     await expect(visiblePage().$('ul')).not.toBeExisting()
     for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
+    // the background window is gone and the visible portal window is open on the sign-in page
+    await browser.waitUntil(async () => (await portalHandles()).length === 1)
     await screenshot('upload-portal-error')
+    await closePortalWindows()
+    await portal.signedOut(false)
   })
 
   it('marks only the ticked files as submitted, one at a time', async () => {

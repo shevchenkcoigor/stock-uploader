@@ -687,7 +687,6 @@ pub async fn portal_fill_uploaded(
     save: bool,
     wait_minutes: u32,
 ) -> AppResult<Vec<PortalGroupResult>> {
-    let window = app.get_webview(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
     if control.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::Check("заполнение уже идёт".to_string()));
     }
@@ -697,11 +696,52 @@ pub async fn portal_fill_uploaded(
         Some(conn) => portal::uploaded_groups(&conn)?,
         None => Vec::new(),
     };
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target = plan_target(open_mode(&app));
+    let background = match target {
+        FillTarget::Visible => None,
+        FillTarget::Background => Some(open_background(&app)?),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
+        let window = match &background {
+            None => app.get_webview(PORTAL_LABEL),
+            Some(_) => app.get_webview(BACKGROUND_LABEL),
+        }
+        .ok_or_else(|| AppError::Check("окно портала не найдено".to_string()))?;
+        let stop = if background.is_some() {
+            match wait_for_uploads(&app, &window, cancel) {
+                Landing::Ready => None,
+                Landing::Login => Some(LOGIN_REQUIRED),
+                Landing::Cancelled => Some(portal::CANCELLED),
+                Landing::TimedOut => Some(LANDING_FAILED),
+            }
+        } else {
+            None
+        };
+        if let Some(reason) = stop {
+            drop(background);
+            if reason == LOGIN_REQUIRED {
+                let _ = open_window(&app);
+            }
+            let results: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    let result = group_result(group, error_result(reason));
+                    emit_finished(&app, &result);
+                    result
+                })
+                .collect();
+            log_results(&results, save);
+            notify_finished(&app, &results, wait_minutes);
+            return Ok(results);
+        }
         let run = RunOptions { generative_ai, fictional, save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
+        drop(background);
         log_results(&results, save);
         notify_finished(&app, &results, wait_minutes);
         if let Some(main) = app.get_webview_window("main") {
@@ -711,6 +751,158 @@ pub async fn portal_fill_uploaded(
     })
     .await
     .map_err(|error| AppError::Check(error.to_string()))?
+}
+
+/// Where `portal_fill_uploaded` fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FillTarget {
+    /// The portal the user has open (panel or window).
+    Visible,
+    /// A background window made for this run and closed at its end.
+    Background,
+}
+
+fn plan_target(open: Option<PortalMode>) -> FillTarget {
+    match open {
+        Some(PortalMode::Embedded | PortalMode::Window) => FillTarget::Visible,
+        None => FillTarget::Background,
+    }
+}
+
+const BACKGROUND_LABEL: &str = "portal-bg";
+/// The error when the background window lands on the login page.
+const LANDING_FAILED: &str = "страница Uploads портала не открылась";
+const LOGIN_REQUIRED: &str =
+    "Вы не вошли в портал Adobe Stock. Войдите в открывшемся окне портала и запустите заполнение снова";
+/// How long the background window may take to reach the Uploads page.
+const LANDING_TIMEOUT: Duration = Duration::from_secs(45);
+/// The page must look right for this many polls in a row, so a late redirect to the login page is still seen.
+const LANDING_STABLE_POLLS: u32 = 5;
+const LANDING_POLL: Duration = Duration::from_millis(500);
+const REAL_PORTAL_HOST: &str = "contributor.stock.adobe.com";
+const UPLOADS_PATH: &str = "en/uploads";
+
+/// Closes the background window when dropped, however the run ends.
+struct BackgroundWindow(AppHandle);
+
+impl Drop for BackgroundWindow {
+    fn drop(&mut self) {
+        if let Some(window) = self.0.get_webview_window(BACKGROUND_LABEL) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+/// Creates the background window. It shares the default data store with the visible portal, so the login is kept.
+/// It is not `visible(false)`: WebKit throttles timers in a hidden window and the fill relies on them. Instead it is
+/// a borderless window far outside the screen, out of the taskbar and unfocused. UNVERIFIED on macOS: a fully
+/// off-screen window may still be treated as occluded and throttled; the fallback is a tiny (1x1) or nearly
+/// transparent window placed on screen.
+fn open_background(app: &AppHandle) -> AppResult<BackgroundWindow> {
+    drop(BackgroundWindow(app.clone()));
+    // Destroying is asynchronous: wait until the label is free, or the new window would fail.
+    let freed = Instant::now();
+    while app.get_webview_window(BACKGROUND_LABEL).is_some() && freed.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let url = uploads_url(&portal_url()?)?;
+    WebviewWindowBuilder::new(app, BACKGROUND_LABEL, WebviewUrl::External(url))
+        .title(PORTAL_TITLE)
+        .inner_size(PORTAL_WIDTH, PORTAL_HEIGHT)
+        .position(OFFSCREEN, OFFSCREEN)
+        .decorations(false)
+        .skip_taskbar(true)
+        .focused(false)
+        .build()
+        .map_err(check_error)?;
+    Ok(BackgroundWindow(app.clone()))
+}
+
+/// Logical position that puts the background window outside every screen.
+const OFFSCREEN: f64 = -20000.0;
+
+/// The Uploads page for the portal address: on the real portal `/en/uploads`; any other address (the test fake
+/// page) is used as it is.
+fn uploads_url(portal: &tauri::Url) -> AppResult<tauri::Url> {
+    if portal.host_str() == Some(REAL_PORTAL_HOST) {
+        portal.join(UPLOADS_PATH).map_err(check_error)
+    } else {
+        Ok(portal.clone())
+    }
+}
+
+/// Hosts of the Adobe sign-in pages.
+const LOGIN_HOSTS: [&str; 3] = ["adobelogin.com", "auth.services.adobe.com", "ims-na1.adobelogin.com"];
+
+/// Whether `current` (the page's address) is a sign-in page: an `http(s)` page on a known Adobe sign-in host
+/// (or a subdomain of one), or any path with `signin` or `login`. An unparsable address, `about:blank` or an
+/// unknown host is not treated as a login, so the wait goes on.
+fn is_login_page(current: &str) -> bool {
+    let Ok(url) = current.parse::<tauri::Url>() else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let path = url.path().to_lowercase();
+    let host = url.host_str().unwrap_or("");
+    let known = LOGIN_HOSTS.iter().any(|login| host == *login || host.ends_with(&format!(".{login}")));
+    known || path.contains("signin") || path.contains("login")
+}
+
+/// Whether the page is on the portal but not on Uploads, so it should be sent there. Only for the real portal.
+fn needs_navigation(current: &str, target: &tauri::Url) -> bool {
+    let Ok(url) = current.parse::<tauri::Url>() else {
+        return false;
+    };
+    url.host_str() == target.host_str() && target.path().contains("uploads") && !url.path().contains("uploads")
+}
+
+/// Where the background window ended up.
+enum Landing {
+    Ready,
+    Login,
+    Cancelled,
+    TimedOut,
+}
+
+/// Waits until the background window shows the Uploads page; reports the login page at once.
+fn wait_for_uploads(app: &AppHandle, window: &Webview, cancel: &AtomicBool) -> Landing {
+    let _ = app.emit(WAIT_EVENT, "открываем портал в фоне".to_string());
+    let Ok(target) = portal_url().and_then(|url| uploads_url(&url)) else {
+        return Landing::TimedOut;
+    };
+    let started = Instant::now();
+    let mut stable = 0;
+    let mut navigated = false;
+    while started.elapsed() < LANDING_TIMEOUT {
+        if cancel.load(Ordering::SeqCst) {
+            return Landing::Cancelled;
+        }
+        std::thread::sleep(LANDING_POLL);
+        let Some(current) =
+            query(window, "location.href").ok().and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+        else {
+            continue;
+        };
+        if is_login_page(&current) {
+            return Landing::Login;
+        }
+        let loaded = query(window, "document.readyState").is_ok_and(|state| state.contains("complete"));
+        if !loaded {
+            stable = 0;
+        } else if !navigated && needs_navigation(&current, &target) {
+            navigated = true;
+            stable = 0;
+            let _ = window.eval(format!("location.assign({:?})", target.as_str()));
+        } else {
+            stable += 1;
+            if stable >= LANDING_STABLE_POLLS {
+                return Landing::Ready;
+            }
+        }
+    }
+    Landing::TimedOut
 }
 
 /// Writes one Журнал event per finished group, in a single protected run; with `save` a group that ended `done`
@@ -816,6 +1008,44 @@ mod tests {
         assert_eq!(plan_open(Some(PortalMode::Embedded), true), OpenPlan::Reposition);
         assert_eq!(plan_open(Some(PortalMode::Window), true), OpenPlan::FocusWindow);
         assert_eq!(plan_open(Some(PortalMode::Window), false), OpenPlan::FocusWindow);
+    }
+
+    #[test]
+    fn fill_goes_to_the_open_portal_else_the_background() {
+        assert_eq!(plan_target(Some(PortalMode::Embedded)), FillTarget::Visible);
+        assert_eq!(plan_target(Some(PortalMode::Window)), FillTarget::Visible);
+        assert_eq!(plan_target(None), FillTarget::Background);
+    }
+
+    #[test]
+    fn login_page_is_found_by_host_or_path() {
+        assert!(is_login_page("https://auth.services.adobe.com/en_US/index.html"));
+        assert!(is_login_page("https://ims-na1.adobelogin.com/ims/authorize"));
+        assert!(is_login_page("https://adobelogin.com/x"));
+        assert!(is_login_page("https://contributor.stock.adobe.com/en/signin"));
+        assert!(!is_login_page("https://contributor.stock.adobe.com/en/uploads?page=2"));
+        assert!(!is_login_page("https://stock.adobe.com/en/dashboard"));
+        assert!(!is_login_page("https://notadobelogin.com/"));
+        assert!(!is_login_page("about:blank"));
+        assert!(!is_login_page(""));
+        assert!(!is_login_page("http://127.0.0.1:8080/uploads.html"));
+    }
+
+    #[test]
+    fn uploads_url_is_the_real_uploads_page_only_for_the_real_portal() {
+        let real = uploads_url(&PORTAL_URL.parse().unwrap()).unwrap();
+        assert_eq!(real.as_str(), "https://contributor.stock.adobe.com/en/uploads");
+        let fake: tauri::Url = "http://127.0.0.1:8080/uploads.html".parse().unwrap();
+        assert_eq!(uploads_url(&fake).unwrap(), fake);
+    }
+
+    #[test]
+    fn only_another_portal_page_is_navigated_to_uploads() {
+        let target: tauri::Url = "https://contributor.stock.adobe.com/en/uploads".parse().unwrap();
+        assert!(needs_navigation("https://contributor.stock.adobe.com/en/dashboard", &target));
+        assert!(!needs_navigation("https://contributor.stock.adobe.com/en/uploads?page=2", &target));
+        assert!(!needs_navigation("https://auth.adobe.com/", &target));
+        assert!(!needs_navigation("about:blank", &target));
     }
 
     #[test]

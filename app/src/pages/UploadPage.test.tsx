@@ -90,6 +90,16 @@ describe('Upload page', () => {
     expect((screen.getByLabelText('Вымышленные люди и объекты') as HTMLInputElement).disabled).toBe(true)
   })
 
+  test('the fill button says it works in the background and needs no open portal', async () => {
+    fakeBackend()
+    renderPage()
+    await screen.findByText('a.jpg')
+    const title = button('Заполнить').getAttribute('title') ?? ''
+    expect(title).toContain('в фоне')
+    expect(title).toContain('открытый портал не нужен')
+    expect(title).not.toContain('в открытом портале')
+  })
+
   test('shows a spinner, then a tick or a cross with the error, per file; no step log', async () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
