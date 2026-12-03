@@ -94,6 +94,16 @@ export function storedFiles() {
 
 export const statuses = () => storedFiles().map((file) => file.status)
 
+/** Puts the files a portal fill marked `filled` back to `uploaded`, so the next fill takes them again. */
+export function unfillFiles(): void {
+  withDatabase(false, (db) => db.exec("UPDATE files SET status = 'uploaded' WHERE status = 'filled'"))
+}
+
+/** Marks every uploaded file `filled`, as a saved portal fill would, so a case need not run one first. */
+export function seedFilledFiles(): void {
+  withDatabase(false, (db) => db.exec("UPDATE files SET status = 'filled' WHERE status = 'uploaded'"))
+}
+
 /** Merges values into the settings file the way the Settings page saves them. */
 export function writeSettings(values: Record<string, string>): void {
   mkdirSync(dirname(settingsFile), { recursive: true })

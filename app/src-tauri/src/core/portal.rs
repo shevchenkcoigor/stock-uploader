@@ -480,6 +480,19 @@ pub fn log_entry(
     (level, message)
 }
 
+/// After a group was filled and saved: moves its files (minus the skipped ones) from `uploaded` to `filled` and
+/// writes a Журнал event with how many moved; returns that count. Nothing is written when none moved.
+pub fn mark_group_filled(conn: &Connection, category: &str, files: &[String], skipped: &[String]) -> AppResult<usize> {
+    let names: Vec<String> = files.iter().filter(|name| !skipped.contains(name)).cloned().collect();
+    let count = state::mark_named_filled(conn, &names)?;
+    if count > 0 {
+        let category = if category.is_empty() { "без категории" } else { category };
+        let message = format!("Портал: {category}: файлов со статусом «заполнено»: {count}");
+        state::log_event(conn, LOG_COMMAND, &message, "info", None)?;
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,6 +749,40 @@ mod tests {
         assert_eq!((groups[0].category.as_str(), &groups[0].files[..]), ("Food", &["a.jpg".to_string()][..]));
         assert_eq!(groups[1].category, "");
         assert_eq!(groups[0].content_type, "photo");
+    }
+
+    #[test]
+    fn a_saved_group_marks_only_its_uploaded_files_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = state::open_db(&dir.path().join("state.db")).unwrap();
+        for (name, status) in
+            [("a.jpg", "uploaded"), ("b.jpg", "uploaded"), ("c.jpg", "pending"), ("d.jpg", "uploaded")]
+        {
+            conn.execute(
+                "INSERT INTO files (path, filename, sha256, size, mtime_ns, root, status, category, updated_at) \
+                 VALUES (?1, ?1, 'h', 1, 1, '/r', ?2, '7', 'now')",
+                rusqlite::params![name, status],
+            )
+            .unwrap();
+        }
+        let files = ["a.jpg", "b.jpg", "c.jpg"].map(String::from);
+        let skipped = ["b.jpg".to_string()];
+        assert_eq!(mark_group_filled(&conn, "Food", &files, &skipped).unwrap(), 1);
+        let statuses: Vec<String> = conn
+            .prepare("SELECT status FROM files ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(statuses, ["filled", "uploaded", "pending", "uploaded"]);
+        // filled files are not refilled; the rest still are
+        let left = uploaded_groups(&conn).unwrap();
+        assert_eq!(left.iter().map(|g| g.files.len()).sum::<usize>(), 2);
+        let logged: String =
+            conn.query_row("SELECT message FROM events WHERE command = ?", [LOG_COMMAND], |r| r.get(0)).unwrap();
+        assert!(logged.contains("«заполнено»: 1"), "{logged}");
+        assert_eq!(mark_group_filled(&conn, "Food", &files, &skipped).unwrap(), 0);
     }
 
     #[test]

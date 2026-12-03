@@ -1,7 +1,7 @@
 import type { PrepareReport, QueueFile } from './api'
 import { formatSize } from './describe'
 
-export type QueueState = 'failed' | 'uploading' | 'queued' | 'done' | 'submitted'
+export type QueueState = 'failed' | 'uploading' | 'queued' | 'done' | 'filled' | 'submitted'
 export type UploadSort = 'name' | 'size' | 'progress' | 'status'
 
 export interface UploadRow {
@@ -16,7 +16,7 @@ export interface UploadRow {
 export interface QueueTotals {
   total: number
   done: number
-  /** On SFTP but not yet marked submitted. */
+  /** On SFTP and still awaiting the portal fill (filled files are not counted). */
   uploaded: number
   failed: number
   sentBytes: number
@@ -36,10 +36,11 @@ export const STATE_VIEWS: Record<QueueState, { label: string; dot: string; rank:
   uploading: { label: 'Загружается', dot: 'bg-accent', rank: 1 },
   queued: { label: 'В очереди', dot: 'bg-ink-muted', rank: 2 },
   done: { label: 'На SFTP', dot: 'bg-success', rank: 3 },
-  submitted: { label: 'Отправлен', dot: 'bg-success', rank: 4 },
+  filled: { label: 'Заполнен', dot: 'bg-success', rank: 4 },
+  submitted: { label: 'Отправлен', dot: 'bg-success', rank: 5 },
 }
 
-const DONE_STATUSES = ['uploaded', 'submitted']
+const DONE_STATUSES = ['uploaded', 'filled', 'submitted']
 
 /**
  * Uploaded files are done, pending ones with an error failed. While a run is on, the file on the wire is
@@ -50,6 +51,7 @@ export function rowsFromQueue(files: QueueFile[], running: boolean, current: Cur
   return files.map((file) => {
     const base = { filename: file.filename, path: file.path, size: file.size }
     if (file.status === 'submitted') return { ...base, state: 'submitted', progress: 1 }
+    if (file.status === 'filled') return { ...base, state: 'filled', progress: 1 }
     if (DONE_STATUSES.includes(file.status)) return { ...base, state: 'done', progress: 1 }
     if (file.filename === target) {
       const fraction = current?.file === file.filename && current.size > 0 ? current.sent / current.size : 0
@@ -62,7 +64,7 @@ export function rowsFromQueue(files: QueueFile[], running: boolean, current: Cur
 export function totalsOf(rows: UploadRow[]): QueueTotals {
   return {
     total: rows.length,
-    done: rows.filter((row) => row.state === 'done' || row.state === 'submitted').length,
+    done: rows.filter((row) => row.state !== 'failed' && row.state !== 'uploading' && row.state !== 'queued').length,
     uploaded: rows.filter((row) => row.state === 'done').length,
     failed: rows.filter((row) => row.state === 'failed').length,
     sentBytes: rows.reduce((sum, row) => sum + row.size * row.progress, 0),
@@ -135,7 +137,7 @@ export function skippedText(skipped: readonly string[]): string {
   return skipped.length > 0 ? `Пропущено в портале: ${skipped.length}` : ''
 }
 
-/** Selected names that are still uploaded files: a selection never keeps a file that left the list. */
+/** Selected names that can still be marked submitted (uploaded or filled): a selection never keeps a file that left the list. */
 export function stillUploaded(selected: ReadonlySet<string>, uploaded: readonly string[]): string[] {
   return uploaded.filter((name) => selected.has(name))
 }

@@ -51,6 +51,13 @@ describe('upload queue', () => {
     expect(totalsOf(rows)).toMatchObject({ total: 3, done: 2, uploaded: 1 })
   })
 
+  test('filled files are done on SFTP, shown as filled and not counted as awaiting the fill', () => {
+    const rows = rowsFromQueue([file('a.jpg', 'uploaded'), file('b.jpg', 'filled'), file('c.jpg', 'pending')], false, null)
+    expect(rows.map((row) => row.state)).toEqual(['done', 'filled', 'queued'])
+    expect(rows[1].progress).toBe(1)
+    expect(totalsOf(rows)).toMatchObject({ total: 3, done: 2, uploaded: 1 })
+  })
+
   test('the upload hint says how many go out and how many are skipped', () => {
     expect(uploadHint(totalsOf(rowsFromQueue(files, false, null)))).toBe('Будет загружено: 3. Уже на SFTP, не загружаются повторно: 1')
     expect(uploadHint(totalsOf(rowsFromQueue([file('a.jpg', 'uploaded')], false, null)))).toBe('Все файлы уже на SFTP: загружать нечего')

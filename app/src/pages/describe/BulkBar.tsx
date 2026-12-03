@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ContentType } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
-import { EDITABLE_STATUSES } from '../../lib/describe'
+import { PICKABLE_STATUSES } from '../../lib/describe'
 import { viewOf } from '../../lib/status'
 
 const MIN_BULK = 2 // below this a file is edited in the side panel instead
@@ -85,7 +85,7 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
       </select>
       <select value={status} disabled={!enabled} onChange={(event) => setStatus(event.target.value)} className={selectClass}>
         <option value="">Статус</option>
-        {EDITABLE_STATUSES.map((key) => (
+        {PICKABLE_STATUSES.map((key) => (
           <option key={key} value={key}>
             {viewOf(key).label}
           </option>

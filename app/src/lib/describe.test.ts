@@ -7,6 +7,8 @@ import {
   formatSize,
   modelTitle,
   movedText,
+  EDITABLE_STATUSES,
+  PICKABLE_STATUSES,
   parseKeywords,
   resolutionText,
   sortRows,
@@ -129,4 +131,11 @@ describe('caption helpers', () => {
 test('sorts by file type, photos before illustrations', () => {
   const rows = [file('b.jpg', { contentType: 'illustration' }), file('a.jpg', { contentType: 'photo' })]
   expect(sortRows(rows, 'contentType', false).map((row) => row.filename)).toEqual(['a.jpg', 'b.jpg'])
+})
+
+describe('status lists', () => {
+  test('filled can be filtered by but not picked by hand', () => {
+    expect(EDITABLE_STATUSES).toContain('filled')
+    expect(PICKABLE_STATUSES).not.toContain('filled')
+  })
 })

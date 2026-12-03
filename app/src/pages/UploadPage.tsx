@@ -269,15 +269,21 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
+  // the portal fill takes `uploaded` files only; «mark submitted» also takes the `filled` ones
   const uploadedNames = useMemo(() => files.filter((file) => file.status === 'uploaded').map((file) => file.filename), [files])
-  const uploadedSet = useMemo(() => new Set(uploadedNames), [uploadedNames])
-  const uploadedSignature = uploadedNames.join('\n')
+  const markableNames = useMemo(
+    () => files.filter((file) => file.status === 'uploaded' || file.status === 'filled').map((file) => file.filename),
+    [files],
+  )
+  const markableSet = useMemo(() => new Set(markableNames), [markableNames])
+  // a saved fill turns files `filled`, so the counter follows the whole list of markable files
+  const uploadedSignature = markableNames.join('\n')
   const filledCount = useMemo(
     () => Array.from(fileFill.values()).filter((state) => state.status === 'done' && !state.skipped).length,
     [fileFill],
   )
   const skippedNames = useMemo(() => Array.from(fileFill, ([name, state]) => (state.skipped ? name : '')).filter(Boolean), [fileFill])
-  const chosen = useMemo(() => stillUploaded(selected, uploadedNames), [selected, uploadedNames])
+  const chosen = useMemo(() => stillUploaded(selected, markableNames), [selected, markableNames])
   const fillLabel =
     fillRun && (filling || fillRun.signature === uploadedSignature)
       ? `Заполнено ${filledCount} из ${fillRun.total}`
@@ -303,6 +309,8 @@ export function UploadPage({ active }: PageProps) {
     } finally {
       setFilling(false)
       setWaitStatus('')
+      // saved groups turned their files `filled`: reload the queue (the listener) and the other pages
+      window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
     }
   }
 
@@ -376,8 +384,8 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
-  const markable = selectionState(chosen.length, uploadedNames.length)
-  const toggleAll = () => setSelected(markable === 'all' ? new Set() : new Set(uploadedNames))
+  const markable = selectionState(chosen.length, markableNames.length)
+  const toggleAll = () => setSelected(markable === 'all' ? new Set() : new Set(markableNames))
 
   const toggleChosen = (name: string, on: boolean) =>
     setSelected((now) => {
@@ -533,12 +541,12 @@ export function UploadPage({ active }: PageProps) {
                         <input
                           type="checkbox"
                           aria-label="Выбрать все файлы"
-                          title="Отметить все файлы со статусом «На SFTP»"
+                          title="Отметить все файлы со статусом «На SFTP» или «Заполнен»"
                           checked={markable === 'all'}
                           ref={(box) => {
                             if (box) box.indeterminate = markable === 'some'
                           }}
-                          disabled={running || filling || uploadedNames.length === 0}
+                          disabled={running || filling || markableNames.length === 0}
                           onChange={toggleAll}
                           className="size-4 accent-accent"
                         />
@@ -566,7 +574,7 @@ export function UploadPage({ active }: PageProps) {
                   >
                     <td className="px-2">
                       <div className="flex items-center gap-2">
-                        {uploadedSet.has(row.filename) ? (
+                        {markableSet.has(row.filename) ? (
                           <input
                             type="checkbox"
                             aria-label={`Выбрать ${row.filename}`}
