@@ -519,4 +519,142 @@ describe('Upload page with files already on SFTP', () => {
     expect(screen.getByText('Отправлен')).toBeTruthy()
     expect(button('Загрузить').getAttribute('title')).toBe('Будет загружено: 1. Уже на SFTP, не загружаются повторно: 2')
   })
+
+  describe('the portal panel', () => {
+    const embedCalls = () => invoke.mock.calls.map(([command]) => command).filter((command: string) => command.startsWith('portal_embed') && command !== 'portal_embed_set_bounds')
+
+    // jsdom lays nothing out: give the placeholder an area so there is something to send
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 200, 800, 300))
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    function embedBackend(mode: 'embedded' | 'window') {
+      fakeBackend()
+      const base = invoke.getMockImplementation()
+      invoke.mockImplementation(async (command: string, args?: unknown) =>
+        command === 'portal_embed_open' ? mode : base?.(command, args),
+      )
+    }
+
+    test('opens under the table and closes on the cross', async () => {
+      embedBackend('embedded')
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      expect(await screen.findByText('Contributor Portal')).toBeTruthy()
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('portal_embed_open', { bounds: { x: 10, y: 200, width: 800, height: 300 } }))
+      await user.click(button('Закрыть портал'))
+      expect(screen.queryByText('Contributor Portal')).toBeNull()
+      expect(embedCalls().at(-1)).toBe('portal_embed_close')
+    })
+
+    test('closes with the cross in the panel header too, and the button offers to open again', async () => {
+      embedBackend('embedded')
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await screen.findByText('Contributor Portal')
+      await user.click(button('Закрыть панель'))
+      expect(screen.queryByText('Contributor Portal')).toBeNull()
+      expect(button('Открыть портал')).toBeTruthy()
+    })
+
+    test('after a fallback the next click tries to embed again, and never closes the window', async () => {
+      embedBackend('window')
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(screen.queryByText('Contributor Portal')).toBeNull())
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(embedCalls().filter((name) => name === 'portal_embed_open')).toHaveLength(2))
+      await waitFor(() => expect(screen.queryByText('Contributor Portal')).toBeNull())
+      expect(embedCalls()).not.toContain('portal_embed_close')
+    })
+
+    test('the panel is shown when the second try embeds', async () => {
+      embedBackend('window')
+      const base = invoke.getMockImplementation()
+      let opens = 0
+      invoke.mockImplementation(async (command: string, args?: unknown) =>
+        command === 'portal_embed_open' ? (++opens === 1 ? 'window' : 'embedded') : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(screen.queryByText('Contributor Portal')).toBeNull())
+      await user.click(button('Открыть портал'))
+      expect(await screen.findByText('Contributor Portal')).toBeTruthy()
+      await waitFor(() => expect(opens).toBe(2))
+      expect(screen.getByRole('button', { name: 'Закрыть портал' })).toBeTruthy()
+    })
+
+    test('hides the portal when the page is left and shows it again on return', async () => {
+      embedBackend('embedded')
+      const user = userEvent.setup()
+      const { rerender } = renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await screen.findByText('Contributor Portal')
+      await waitFor(() => expect(embedCalls()).toEqual(['portal_embed_open']))
+      rerender(<UploadPage active={false} navigate={() => undefined} />)
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_hide'))
+      rerender(<UploadPage active navigate={() => undefined} />)
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_open'))
+      expect(embedCalls()).not.toContain('portal_embed_close')
+    })
+
+    test('keeps the portal shown when the page is left during a portal fill', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        command === 'portal_fill_uploaded' ? new Promise(() => undefined) : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      const { rerender } = renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(embedCalls()).toEqual(['portal_embed_open']))
+      await user.click(button('Заполнить'))
+      await screen.findByRole('button', { name: 'Отмена' })
+      rerender(<UploadPage active={false} navigate={() => undefined} />)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(embedCalls()).toEqual(['portal_embed_open'])
+    })
+
+    test('hides the portal while the file menu is open', async () => {
+      embedBackend('embedded')
+      const user = userEvent.setup()
+      renderPage()
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(embedCalls()).toEqual(['portal_embed_open']))
+      fireEvent.contextMenu(await screen.findByText('a.jpg'))
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_hide'))
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_open'))
+    })
+
+    test('hides the portal while the host key question is shown', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      let finish: (report: UploadReport) => void = () => undefined
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        command === 'upload_start' ? new Promise((resolve) => (finish = resolve)) : base?.(command, args),
+      )
+      message.mockImplementation(() => new Promise(() => undefined))
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Открыть портал'))
+      await waitFor(() => expect(embedCalls()).toEqual(['portal_embed_open']))
+      await user.click(button('Загрузить'))
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('upload_start'))
+      finish({ ...sent, uploaded: 0, hostKey: prompt })
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_hide'))
+    })
+  })
 })

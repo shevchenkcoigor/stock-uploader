@@ -197,7 +197,23 @@ export const uploadApi = {
     invoke<PortalGroupResult[]>('portal_fill_uploaded', { ...options }),
   /** Stops a running fill, including the wait for the files to appear in the portal. */
   cancelPortalFill: () => invoke<void>('portal_fill_cancel'),
+  /** Opens the portal inside the main window over `bounds`; `window` means it fell back to a separate window. */
+  openEmbeddedPortal: (bounds: PortalBounds) => invoke<PortalEmbedMode>('portal_embed_open', { bounds }),
+  setEmbeddedPortalBounds: (bounds: PortalBounds) => invoke<void>('portal_embed_set_bounds', { bounds }),
+  /** Hides the embedded view without closing it (the page is left, or a dialog must show above it). */
+  hideEmbeddedPortal: () => invoke<void>('portal_embed_hide'),
+  closeEmbeddedPortal: () => invoke<void>('portal_embed_close'),
 }
+
+/** Logical px relative to the window content. */
+export interface PortalBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type PortalEmbedMode = 'embedded' | 'window'
 
 /** The portal's File type of a file; empty or unknown values are read as `photo` on the Rust side. */
 export type ContentType = 'photo' | 'illustration'

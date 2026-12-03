@@ -114,7 +114,7 @@ describe('the Upload page', () => {
   })
 
   it('shows a summary of the errors when the portal fill cannot start, without marking any file', async () => {
-    // no portal window is open in the test, so the fill fails as a whole
+    // the portal is not open in this spec (neither the panel nor a window), so the fill fails as a whole
     await button('Заполнить').click()
     await expectText('Ошибок: 1 группа')
     await expect(visiblePage().$('ul')).not.toBeExisting()

@@ -2,6 +2,11 @@
 // through STOCK_E2E_PORTAL_URL: file type and category per group, files the portal does not list, a group that
 // has no file there yet and is tried again after a reload, files on the later pages of the paginated list, Save
 // work, and the «Портал» column.
+//
+// The test build always answers the embedded portal with the fallback: `portal_embed_open` returns "window" and the
+// portal opens as a separate window, as before the panel existed. The window tests cannot drive a window that has
+// a child webview (tauri-plugin-wdio-webdriver lists only windows with a single webview), so the embedded panel is
+// covered by the unit tests (PortalPanel.test.tsx, UploadPage.test.tsx) and by the manual list in README.md.
 import { browser, expect } from '@wdio/globals'
 import { portalPort } from '../environment.ts'
 import { portalControl } from '../fake-portal.ts'
@@ -10,6 +15,7 @@ import {
   button,
   choose,
   expectNoPageErrors,
+  expectNoText,
   expectText,
   openPage,
   pointAtServer,
@@ -65,10 +71,12 @@ describe('the portal fill', () => {
   })
   afterEach(expectNoPageErrors)
 
-  it('opens the portal window on the fake page', async () => {
+  it('opens the portal window on the fake page and leaves no panel under the table', async () => {
     await portal.reset([FIRST])
     await button('Открыть портал').click()
     await browser.waitUntil(async () => (await portal.state()).ready >= 1)
+    // the fallback answer hides the panel
+    await expectNoText('Contributor Portal')
   })
 
   it('sets the type and category of the group, presses Save work, and skips the file the portal does not list', async () => {

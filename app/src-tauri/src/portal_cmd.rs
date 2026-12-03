@@ -1,11 +1,16 @@
-//! The Adobe Stock Contributor Portal in a second window of the app (login check for #33).
+//! The Adobe Stock Contributor Portal: a child webview inside the main window (#90), or a second window when
+//! the child cannot be created (login check for #33).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use serde::{Deserialize, Serialize};
+use tauri::webview::WebviewBuilder;
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, UserAttentionType, Webview, WebviewUrl,
+    WebviewWindowBuilder,
+};
 
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
@@ -48,16 +53,166 @@ fn portal_url() -> AppResult<tauri::Url> {
 /// Opens the portal in its own window (or focuses it when already open); the login is kept in the webview's data.
 #[tauri::command]
 pub async fn portal_open(app: AppHandle) -> AppResult<()> {
-    if let Some(window) = app.get_webview_window(PORTAL_LABEL) {
-        return window.set_focus().map_err(|error| AppError::Check(error.to_string()));
+    if open_mode(&app) == Some(PortalMode::Embedded) {
+        return Ok(());
     }
-    let url = portal_url()?;
-    WebviewWindowBuilder::new(&app, PORTAL_LABEL, WebviewUrl::External(url))
+    open_window(&app)
+}
+
+/// Where the embedded portal sits, in logical pixels relative to the main window's content area.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PortalBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PortalBounds {
+    /// The rectangle for the webview; a non-finite or negative value is replaced by 0 so a bad measurement cannot fail the call.
+    fn to_rect(self) -> Rect {
+        let clean = |value: f64| if value.is_finite() { value.max(0.0) } else { 0.0 };
+        Rect {
+            position: LogicalPosition::new(clean(self.x), clean(self.y)).into(),
+            size: LogicalSize::new(clean(self.width), clean(self.height)).into(),
+        }
+    }
+}
+
+/// How the portal is shown; serialized as the result of `portal_embed_open`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortalMode {
+    /// A child webview of the main window.
+    Embedded,
+    /// A separate window (the fallback).
+    Window,
+}
+
+/// The mode of the portal that is open now: the fallback window has its own window labelled `portal`, the child does not.
+fn open_mode(app: &AppHandle) -> Option<PortalMode> {
+    app.get_webview(PORTAL_LABEL)?;
+    Some(if app.get_window(PORTAL_LABEL).is_some() { PortalMode::Window } else { PortalMode::Embedded })
+}
+
+fn check_error(error: impl std::fmt::Display) -> AppError {
+    AppError::Check(error.to_string())
+}
+
+/// Opens the separate portal window (the fallback), or focuses it when already open.
+fn open_window(app: &AppHandle) -> AppResult<()> {
+    if let Some(window) = app.get_webview_window(PORTAL_LABEL) {
+        return window.set_focus().map_err(check_error);
+    }
+    WebviewWindowBuilder::new(app, PORTAL_LABEL, WebviewUrl::External(portal_url()?))
         .title(PORTAL_TITLE)
         .inner_size(PORTAL_WIDTH, PORTAL_HEIGHT)
         .build()
         .map(|_| ())
-        .map_err(|error| AppError::Check(error.to_string()))
+        .map_err(check_error)
+}
+
+/// What `portal_embed_open` has to do for the portal that is open now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenPlan {
+    /// Create the child webview (or the fallback window when that fails).
+    Create,
+    /// Move and show the existing child.
+    Reposition,
+    /// Open or focus the separate window: it is already open, or the child is not allowed.
+    FocusWindow,
+}
+
+/// Window tests (the `e2e` feature) never create the child: the WebDriver server drops a window that has one from
+/// its list, so every element command on `main` would fail.
+const EMBED_ALLOWED: bool = !cfg!(feature = "e2e");
+
+fn plan_open(mode: Option<PortalMode>, embed_allowed: bool) -> OpenPlan {
+    match mode {
+        None if !embed_allowed => OpenPlan::FocusWindow,
+        None => OpenPlan::Create,
+        Some(PortalMode::Embedded) => OpenPlan::Reposition,
+        Some(PortalMode::Window) => OpenPlan::FocusWindow,
+    }
+}
+
+/// The embedded commands run one at a time: each holds this lock from the check to the end of the change, so
+/// open-close-open or a quick close cannot create a second view with the label or leave one behind.
+#[derive(Default)]
+pub struct PortalEmbedGate(tauri::async_runtime::Mutex<()>);
+
+/// The embedded child webview, when that is what is open (not the fallback window).
+fn embedded(app: &AppHandle) -> Option<Webview> {
+    if open_mode(app) == Some(PortalMode::Embedded) { app.get_webview(PORTAL_LABEL) } else { None }
+}
+
+/// Opens the portal as a child webview of the main window at `bounds` (or moves and shows it when it is already
+/// open); the login is kept in the webview's data, as for the window. When the child cannot be created (child
+/// webviews are unreliable on Windows, wry#583, and need the `unstable` feature) the separate window opens instead.
+#[tauri::command]
+pub async fn portal_embed_open(
+    app: AppHandle,
+    gate: State<'_, PortalEmbedGate>,
+    bounds: PortalBounds,
+) -> AppResult<PortalMode> {
+    let _turn = gate.0.lock().await;
+    match plan_open(open_mode(&app), EMBED_ALLOWED) {
+        OpenPlan::FocusWindow => {
+            open_window(&app)?;
+            return Ok(PortalMode::Window);
+        }
+        OpenPlan::Reposition => {
+            if let Some(webview) = embedded(&app) {
+                webview.set_bounds(bounds.to_rect()).map_err(check_error)?;
+                webview.show().map_err(check_error)?;
+            }
+            return Ok(PortalMode::Embedded);
+        }
+        OpenPlan::Create => {}
+    }
+    let url = portal_url()?;
+    let rect = bounds.to_rect();
+    let created =
+        app.get_window("main").ok_or_else(|| AppError::Check("главное окно не найдено".to_string())).and_then(|main| {
+            main.add_child(WebviewBuilder::new(PORTAL_LABEL, WebviewUrl::External(url)), rect.position, rect.size)
+                .map_err(check_error)
+        });
+    match created {
+        Ok(_) => Ok(PortalMode::Embedded),
+        Err(error) => {
+            eprintln!("portal: child webview failed, using a window: {error}");
+            open_window(&app)?;
+            Ok(PortalMode::Window)
+        }
+    }
+}
+
+/// Moves and resizes the embedded portal; does nothing when it is not open or is the fallback window.
+#[tauri::command]
+pub async fn portal_embed_set_bounds(
+    app: AppHandle,
+    gate: State<'_, PortalEmbedGate>,
+    bounds: PortalBounds,
+) -> AppResult<()> {
+    let _turn = gate.0.lock().await;
+    embedded(&app).map_or(Ok(()), |webview| webview.set_bounds(bounds.to_rect()).map_err(check_error))
+}
+
+/// Hides the embedded portal (the page and login stay); `portal_embed_open` shows it again. Does nothing when it is
+/// absent or the fallback window is in use.
+#[tauri::command]
+pub async fn portal_embed_hide(app: AppHandle, gate: State<'_, PortalEmbedGate>) -> AppResult<()> {
+    let _turn = gate.0.lock().await;
+    embedded(&app).map_or(Ok(()), |webview| webview.hide().map_err(check_error))
+}
+
+/// Closes the embedded portal. The fallback window is left alone: the page asks to close right after it learns
+/// the portal is a window.
+#[tauri::command]
+pub async fn portal_embed_close(app: AppHandle, gate: State<'_, PortalEmbedGate>) -> AppResult<()> {
+    let _turn = gate.0.lock().await;
+    embedded(&app).map_or(Ok(()), |webview| webview.close().map_err(check_error))
 }
 
 /// The script that fills in the portal form; generated from `app/src/portal`.
@@ -85,7 +240,7 @@ fn eval_error(error: tauri::Error) -> AppError {
 }
 
 /// Evaluates an expression in the portal page and returns the JSON the webview hands back.
-fn query(window: &WebviewWindow, expression: &str) -> AppResult<String> {
+fn query(window: &Webview, expression: &str) -> AppResult<String> {
     let (sender, receiver) = mpsc::channel();
     window
         .eval_with_callback(expression, move |value| {
@@ -108,7 +263,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Tells the page to stop its job and waits (bounded) until it no longer reports `running`, so the next run
 /// starts clean. Returns the last state read, if any.
-fn stop_job(window: &WebviewWindow) -> Option<portal::PortalState> {
+fn stop_job(window: &Webview) -> Option<portal::PortalState> {
     if window.eval(portal::CANCEL_CALL).is_err() {
         return None;
     }
@@ -128,7 +283,7 @@ fn stop_job(window: &WebviewWindow) -> Option<portal::PortalState> {
 
 fn fill_blocking(
     app: &AppHandle,
-    window: &WebviewWindow,
+    window: &Webview,
     options: &FillOptions,
     cancel: &AtomicBool,
 ) -> AppResult<PortalFillResult> {
@@ -214,8 +369,7 @@ pub async fn portal_fill(
     fictional: bool,
     save: bool,
 ) -> AppResult<PortalFillResult> {
-    let window =
-        app.get_webview_window(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
+    let window = app.get_webview(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
     tauri::async_runtime::spawn_blocking(move || {
         let options = FillOptions {
             category: &category,
@@ -287,7 +441,7 @@ fn pause(cancel: &AtomicBool, seconds: u32) -> bool {
 }
 
 /// Reloads the portal page and waits until it reports `complete`.
-fn reload_and_wait(window: &WebviewWindow, cancel: &AtomicBool) -> bool {
+fn reload_and_wait(window: &Webview, cancel: &AtomicBool) -> bool {
     if window.eval("location.reload()").is_err() {
         return false;
     }
@@ -320,7 +474,7 @@ enum GroupRun {
 /// that the portal does not list yet are not waited for here: the group comes back as `Deferred`.
 fn fill_group(
     app: &AppHandle,
-    window: &WebviewWindow,
+    window: &Webview,
     options: &FillOptions,
     wait_minutes: u32,
     spent: Duration,
@@ -397,7 +551,7 @@ struct RunOptions {
 /// Runs one attempt at a group and reports its start; groups without a category fail at once.
 fn run_group(
     app: &AppHandle,
-    window: &WebviewWindow,
+    window: &Webview,
     group: &CategoryGroup,
     run: &RunOptions,
     spent: Duration,
@@ -423,7 +577,7 @@ fn run_group(
 /// The portal window and the run's state, as the scheduler in `core::portal` sees them.
 struct RunHost<'a> {
     app: &'a AppHandle,
-    window: &'a WebviewWindow,
+    window: &'a Webview,
     groups: &'a [CategoryGroup],
     run: &'a RunOptions,
     cancel: &'a AtomicBool,
@@ -483,7 +637,7 @@ impl portal::Host for RunHost<'_> {
 /// come in the groups' order; a group the run never reached has none.
 fn fill_groups(
     app: &AppHandle,
-    window: &WebviewWindow,
+    window: &Webview,
     groups: &[CategoryGroup],
     run: &RunOptions,
     cancel: &AtomicBool,
@@ -533,8 +687,7 @@ pub async fn portal_fill_uploaded(
     save: bool,
     wait_minutes: u32,
 ) -> AppResult<Vec<PortalGroupResult>> {
-    let window =
-        app.get_webview_window(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
+    let window = app.get_webview(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
     if control.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::Check("заполнение уже идёт".to_string()));
     }
@@ -623,6 +776,48 @@ mod tests {
         for raw in ["", "not a url", "file:///tmp/page.html", "javascript:alert(1)", "http://"] {
             assert!(parse_override(raw).is_err(), "{raw}");
         }
+    }
+
+    #[test]
+    fn bounds_become_a_logical_rect() {
+        let rect = PortalBounds { x: 10.0, y: 20.5, width: 300.0, height: 400.0 }.to_rect();
+        assert_eq!(rect.position.to_logical::<f64>(1.0), LogicalPosition::new(10.0, 20.5));
+        assert_eq!(rect.size.to_logical::<f64>(1.0), LogicalSize::new(300.0, 400.0));
+    }
+
+    #[test]
+    fn bad_bounds_are_clamped_to_zero() {
+        let rect = PortalBounds { x: -5.0, y: f64::NAN, width: f64::INFINITY, height: -1.0 }.to_rect();
+        assert_eq!(rect.position.to_logical::<f64>(1.0), LogicalPosition::new(0.0, 0.0));
+        assert_eq!(rect.size.to_logical::<f64>(1.0), LogicalSize::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn bounds_and_mode_use_the_agreed_json() {
+        let bounds: PortalBounds = serde_json::from_str(r#"{"x":1,"y":2,"width":3,"height":4}"#).unwrap();
+        assert_eq!(bounds, PortalBounds { x: 1.0, y: 2.0, width: 3.0, height: 4.0 });
+        assert_eq!(serde_json::to_string(&PortalMode::Embedded).unwrap(), "\"embedded\"");
+        assert_eq!(serde_json::to_string(&PortalMode::Window).unwrap(), "\"window\"");
+    }
+
+    #[test]
+    fn open_plan_follows_what_is_open() {
+        assert_eq!(plan_open(None, true), OpenPlan::Create);
+        assert_eq!(plan_open(None, false), OpenPlan::FocusWindow);
+        assert_eq!(plan_open(Some(PortalMode::Embedded), true), OpenPlan::Reposition);
+        assert_eq!(plan_open(Some(PortalMode::Window), true), OpenPlan::FocusWindow);
+        assert_eq!(plan_open(Some(PortalMode::Window), false), OpenPlan::FocusWindow);
+    }
+
+    #[test]
+    fn the_gate_runs_embedded_commands_one_at_a_time() {
+        let gate = PortalEmbedGate::default();
+        tauri::async_runtime::block_on(async {
+            let first = gate.0.lock().await;
+            assert!(gate.0.try_lock().is_err(), "a second command must wait for the first");
+            drop(first);
+            assert!(gate.0.try_lock().is_ok());
+        });
     }
 
     #[test]
