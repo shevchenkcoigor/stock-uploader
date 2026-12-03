@@ -100,5 +100,13 @@ describe('the Settings page', () => {
     // the program named by STOCK_CLAUDE_PATH is the stand-in, never a real `claude`
     await expect(result('Проверить Claude')).toHaveText(expect.stringContaining('Claude найден: '))
     await expect(result('Проверить Claude')).toHaveText(expect.stringContaining('fake-claude'))
+    // found: no install offer (the not-found flow is covered by a component test)
+    await expect(button('Установить Claude')).not.toExist()
+    await expect(visiblePage().$('[role="group"]')).not.toExist()
+  })
+
+  it('signs in to claude', async () => {
+    await button('Войти в Claude').click()
+    await expect(result('Войти в Claude')).toHaveText(expect.stringContaining('Уже выполнен вход: e2e@example.com'))
   })
 })

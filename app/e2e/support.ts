@@ -271,6 +271,23 @@ export async function reloadPage() {
 }
 
 /**
+ * Makes the app's own window the current one. An earlier spec file may have opened the portal window (07), and
+ * a new session can start with that one as the current window: reloading it never shows the app's `nav`.
+ * Choosing the window ourselves also stops the service from asking the app for its windows before element
+ * commands: that needs its frontend plugin and otherwise waits 5 s every time.
+ */
+async function switchToAppWindow() {
+  const portalOrigin = `http://127.0.0.1:${portalPort()}`
+  const handles = await browser.getWindowHandles()
+  for (const handle of handles) {
+    await browser.switchToWindow(handle)
+    // the portal window shows the fake page from our own server; every other window is the app
+    if (!(await browser.getUrl()).startsWith(portalOrigin)) return
+  }
+  throw new Error(`no app window among ${handles.length} windows: all show the portal page`)
+}
+
+/**
  * The start of every spec file. Empties what an earlier file left (rows, log, settings, remembered server
  * keys, prepared copies) and reloads the page; the original pictures stay. Settings and keys are deleted
  * while the app is idle: it reads them again on each command.
@@ -281,9 +298,7 @@ export async function startFile() {
   rmSync(join(dirname(database), 'export'), { recursive: true, force: true })
   // the fake portal page forgets what an earlier file filled in
   await portalControl(portalPort()).reset([])
-  // The app has one window. Choosing it ourselves stops the service from asking the app for its windows
-  // before element commands: that needs its frontend plugin and otherwise waits 5 s every time.
-  await browser.switchToWindow(await browser.getWindowHandle())
+  await switchToAppWindow()
   await reloadPage()
   await installHooks()
 }

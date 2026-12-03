@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import { CheckButton } from '../components/CheckResult'
+import { ClaudeCheck } from '../components/ClaudeCheck'
 import { NotificationsSection } from '../components/NotificationsSection'
 import { UpdateSection } from '../components/UpdateSection'
 import { Button, Field, NumberInput, Section, Segmented, TextInput } from '../components/form'
@@ -11,6 +13,10 @@ const MAX_CAPTION_LIMIT = 20_000
 const MAX_CAPTION_WORKERS = 8
 const MAX_IMAGES_PER_CALL = 20
 const MAX_PORT = 65_535
+
+const INSTALL_CONFIRM =
+  'Будет скачан и запущен официальный установщик: curl -fsSL https://claude.ai/install.sh | bash. ' +
+  'Он ставит Claude Code в вашу папку пользователя.'
 
 const THEMES: ReadonlyArray<{ value: ThemeMode; label: string }> = [
   { value: 'system', label: 'Как в системе' },
@@ -50,6 +56,9 @@ function PathField({
 
 export function SettingsPage() {
   const model = useSettings()
+  // the installer and the login must not run at once
+  const [installing, setInstalling] = useState(false)
+  const [loggingIn, setLoggingIn] = useState(false)
   const { draft, view, change } = model
 
   if (!draft || !view) {
@@ -124,7 +133,22 @@ export function SettingsPage() {
               />
             </Field>
           </div>
-          <CheckButton label="Проверить Claude" beforeRun={model.flush} run={settingsApi.checkClaude} />
+          <ClaudeCheck
+            beforeRun={model.flush}
+            check={settingsApi.checkClaude}
+            install={settingsApi.installClaude}
+            installText={INSTALL_CONFIRM}
+            locked={loggingIn}
+            onBusyChange={setInstalling}
+          />
+          <CheckButton
+            label="Войти в Claude"
+            busyLabel="Жду вход в браузере…"
+            beforeRun={model.flush}
+            run={settingsApi.loginClaude}
+            locked={installing}
+            onBusyChange={setLoggingIn}
+          />
         </Section>
 
         <Section title="Заголовки">
