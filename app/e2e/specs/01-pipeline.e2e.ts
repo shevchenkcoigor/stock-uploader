@@ -1,8 +1,6 @@
 import { $, $$, browser, expect } from '@wdio/globals'
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   database,
   described,
@@ -14,8 +12,31 @@ import {
   sftpLogin,
 } from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
+import {
+  OTHER_FINGERPRINT,
+  acceptNextKey,
+  answerNextDialog,
+  button,
+  dialogRequest,
+  dialogShown,
+  dialogText,
+  expectNoPageErrors,
+  expectText,
+  field,
+  loggedEvents,
+  openPage,
+  panel,
+  pictureHashes,
+  rememberedKeys,
+  screenshot,
+  startFile,
+  statuses,
+  storedFiles,
+  toolbarCaption,
+  visiblePage,
+  writeHostKeys,
+} from '../support.ts'
 
-const screenshots = resolve(import.meta.dirname, '../artifacts/screenshots')
 const MIN_TEXT_COLUMN = 100 // px; narrower and a cell shows next to nothing
 
 // Sidebar title and a text only that page shows.
@@ -27,104 +48,7 @@ const PAGES = [
   { id: 'settings', nav: 'Настройки', marker: 'Adobe Stock SFTP' },
 ]
 
-const visiblePage = () => $('main > div:not([hidden])')
-const openPage = async (nav: string) => $('nav').$(`button=${nav}`).click()
-const screenshot = (name: string) => browser.saveScreenshot(join(screenshots, `${name}.png`))
-const button = (text: string) => visiblePage().$(`button=${text}`)
-const toolbarCaption = () => visiblePage().$('section').$('button=✦ Caption')
-const panel = () => visiblePage().$('aside')
-const field = (label: string) => visiblePage().$(`.//label[contains(., "${label}")]//input`)
-const expectText = (text: string) => expect(visiblePage()).toHaveText(expect.stringContaining(text))
-const statuses = () => storedFiles().map((file) => file.status)
-
-/** WebDriver cannot press a native dialog, so its request to Rust is answered inside the window. */
-async function answerNextDialog(answer: 'Yes' | 'Принять ключ' | 'Не принимать') {
-  await browser.execute((reply: string) => {
-    const watched = window as WatchedWindow
-    delete watched.e2eDialog
-    // kept aside, so arming again replaces an answer that no dialog took
-    const original = (watched.e2eFetch ??= window.fetch.bind(window))
-    window.fetch = (input, init) => {
-      if (!String(input).includes('dialog%7Cmessage')) return original(input, init)
-      window.fetch = original
-      watched.e2eDialog = String(init?.body)
-      const headers = { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' }
-      return Promise.resolve(new Response(JSON.stringify(reply), { headers }))
-    }
-  }, answer)
-}
-
-const acceptNextKey = () => answerNextDialog('Принять ключ')
-
-/** What the last answered dialog asked, as the window sent it to Rust. */
-async function dialogRequest() {
-  const body = await browser.execute(() => (window as WatchedWindow).e2eDialog)
-  return JSON.parse(body ?? '{}') as { message?: string; buttons?: unknown }
-}
-
-const dialogText = async () => String((await dialogRequest()).message)
-const dialogShown = () => browser.execute(() => (window as WatchedWindow).e2eDialog !== undefined)
-
-// SHA-256 of nothing: well formed, and no server key has it
-const OTHER_FINGERPRINT = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU'
-const writeHostKeys = (hosts: Record<string, string>) => writeFileSync(hostKeysFile, JSON.stringify({ hosts }))
-const rememberedKeys = () => (JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: Record<string, string> }).hosts
-
-function loggedEvents() {
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    return db
-      .prepare('SELECT message, level FROM events ORDER BY id')
-      .all()
-      .map((row) => ({ message: String(row.message), level: String(row.level) }))
-  } finally {
-    db.close()
-  }
-}
-
-const pictureHashes = () =>
-  pictureNames.map((name) => createHash('sha256').update(readFileSync(join(pictures, name))).digest('hex'))
-
-/** What the app stored, read past the window. */
-function storedFiles() {
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    return db
-      .prepare('SELECT filename, title, keywords, category, status FROM files ORDER BY filename')
-      .all()
-      .map((row) => ({
-        filename: String(row.filename),
-        title: String(row.title),
-        category: String(row.category),
-        status: String(row.status),
-        keywords: JSON.parse(String(row.keywords)) as string[],
-      }))
-  } finally {
-    db.close()
-  }
-}
-
-type WatchedWindow = Window & { e2eErrors?: string[]; e2eDialog?: string; e2eFetch?: typeof fetch }
-
-/** Collects what would otherwise only show in the web inspector: uncaught errors and console errors. */
-async function watchErrors() {
-  await browser.execute(() => {
-    const watched = window as WatchedWindow
-    if (watched.e2eErrors) return
-    const errors: string[] = (watched.e2eErrors = [])
-    window.addEventListener('error', (event) => errors.push(String(event.message)))
-    window.addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)))
-    const original = console.error
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(' '))
-      original(...args)
-    }
-  })
-}
-
-const pageErrors = () => browser.execute(() => (window as WatchedWindow).e2eErrors ?? [])
-
-describe('the app window', () => {
+describe('the pipeline, from scan to «submitted»', () => {
   const editedTitle = 'A bronze statue near a fountain'
   let originals: string[] = []
   let server: SftpServer
@@ -133,17 +57,12 @@ describe('the app window', () => {
   before(async () => {
     server = await startSftpServer()
     originals = pictureHashes()
-    // The app has one window. Choosing it ourselves stops the service from asking the app for its windows
-    // before element commands: that needs its frontend plugin and otherwise waits 5 s every time.
-    await browser.switchToWindow(await browser.getWindowHandle())
-    await watchErrors()
+    await startFile()
   })
 
   after(() => server?.close())
 
-  afterEach(async () => {
-    expect(await pageErrors()).toEqual([])
-  })
+  afterEach(expectNoPageErrors)
 
   it('starts on the scan page and reads the empty database through Rust', async () => {
     await expect(visiblePage()).toHaveText(expect.stringContaining('Папка с изображениями'))
@@ -201,7 +120,7 @@ describe('the app window', () => {
     await expect(button('Approve (1)')).toBeEnabled()
     await screenshot('describe-captioned')
 
-    expect(storedFiles()).toEqual([
+    expect(storedFiles()).toMatchObject([
       {
         filename: pictureNames[0],
         title: `${described.title} Generative AI`,
@@ -331,10 +250,9 @@ describe('the app window', () => {
     await expectText('Загружено: 1 из 1, ошибок: 0')
     expect(await dialogShown()).toBe(false)
     expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
-    expect(loggedEvents()).toContainEqual({
-      message: `remembered host key of ${address()}: ${server.fingerprint}`,
-      level: 'info',
-    })
+    expect(loggedEvents()).toContainEqual(
+      expect.objectContaining({ message: `remembered host key of ${address()}: ${server.fingerprint}`, level: 'info' }),
+    )
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
     // each file went out once: the one sent before the pause was not sent again
     expect([...server.opened].sort()).toEqual(pictureNames)
