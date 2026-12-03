@@ -120,12 +120,17 @@ enum OpenPlan {
     Create,
     /// Move and show the existing child.
     Reposition,
-    /// The fallback window is open: focus it.
+    /// Open or focus the separate window: it is already open, or the child is not allowed.
     FocusWindow,
 }
 
-fn plan_open(mode: Option<PortalMode>) -> OpenPlan {
+/// Window tests (the `e2e` feature) never create the child: the WebDriver server drops a window that has one from
+/// its list, so every element command on `main` would fail.
+const EMBED_ALLOWED: bool = !cfg!(feature = "e2e");
+
+fn plan_open(mode: Option<PortalMode>, embed_allowed: bool) -> OpenPlan {
     match mode {
+        None if !embed_allowed => OpenPlan::FocusWindow,
         None => OpenPlan::Create,
         Some(PortalMode::Embedded) => OpenPlan::Reposition,
         Some(PortalMode::Window) => OpenPlan::FocusWindow,
@@ -152,7 +157,7 @@ pub async fn portal_embed_open(
     bounds: PortalBounds,
 ) -> AppResult<PortalMode> {
     let _turn = gate.0.lock().await;
-    match plan_open(open_mode(&app)) {
+    match plan_open(open_mode(&app), EMBED_ALLOWED) {
         OpenPlan::FocusWindow => {
             open_window(&app)?;
             return Ok(PortalMode::Window);
@@ -797,9 +802,11 @@ mod tests {
 
     #[test]
     fn open_plan_follows_what_is_open() {
-        assert_eq!(plan_open(None), OpenPlan::Create);
-        assert_eq!(plan_open(Some(PortalMode::Embedded)), OpenPlan::Reposition);
-        assert_eq!(plan_open(Some(PortalMode::Window)), OpenPlan::FocusWindow);
+        assert_eq!(plan_open(None, true), OpenPlan::Create);
+        assert_eq!(plan_open(None, false), OpenPlan::FocusWindow);
+        assert_eq!(plan_open(Some(PortalMode::Embedded), true), OpenPlan::Reposition);
+        assert_eq!(plan_open(Some(PortalMode::Window), true), OpenPlan::FocusWindow);
+        assert_eq!(plan_open(Some(PortalMode::Window), false), OpenPlan::FocusWindow);
     }
 
     #[test]
