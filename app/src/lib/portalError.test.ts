@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'vitest'
+import { FILES_MISSING_TEXT } from '../portal/select'
 import { collapseIssues, hasRealErrors, issuesSummary, portalReason } from './portalError'
 
 describe('portalReason', () => {
+  test('the not-found prefix is the one the portal script writes', () => {
+    expect(portalReason(`${FILES_MISSING_TEXT} (просмотрено страниц: 2): c.jpg`).text).toBe('не найден на странице портала')
+  })
+
+
   test('known errors get a short reason, the full text stays', () => {
-    expect(portalReason('на текущей странице портала нет файлов: c.jpg').text).toBe('не найден на странице портала')
-    expect(portalReason('на текущей странице портала нет файлов: c.jpg', 30).text).toBe('не найден за 30 мин')
+    expect(portalReason('в портале нет файлов: c.jpg').text).toBe('не найден на странице портала')
+    expect(portalReason('в портале нет файлов: c.jpg', 30).text).toBe('не найден за 30 мин')
     expect(portalReason('не та страница портала, не найдено: a').text).toBe('не та страница портала')
     const cases: Array<[string, string]> = [
       ['категория не установилась: select=1, кнопка «x»', 'категория не установилась'],

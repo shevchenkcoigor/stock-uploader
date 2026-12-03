@@ -192,7 +192,7 @@ describe('Upload page', () => {
       command === 'portal_fill_uploaded'
         ? [
             { category: 'People', contentType: 'photo', files: ['a.jpg', 'b.jpg'], status: 'done', steps: ['категория: People'] },
-            { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', steps: [], error: 'на текущей странице портала нет файлов: c.jpg' },
+            { category: 'Animals', contentType: 'photo', files: ['c.jpg'], status: 'error', steps: [], error: 'в портале нет файлов: c.jpg' },
           ]
         : base?.(command, args),
     )

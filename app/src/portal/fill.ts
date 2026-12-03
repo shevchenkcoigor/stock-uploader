@@ -1,10 +1,12 @@
 // Fills the side panel for the CURRENT selection of the uploads page: category, the two AI checkboxes and,
 // on request, Save work. It never clicks Submit or anything that deletes; those elements are not reachable
 // from here (locate.ts hands out no handle to them).
-import { selectFiles, type ModifierMemory, type NameCache } from './select'
+import { goToFirstPage, goToNextPage, type PageTiming } from './pages'
+import { FILES_MISSING_TEXT, findOnPage, selectIds, type ModifierMemory, type NameCache } from './select'
 import { sleep, throwIfCancelled, waitFor, type CancelFlag } from './wait'
 import {
   footerFileIds,
+  locatePaginator,
   locatePortal,
   preflightPanel,
   preflightPage,
@@ -285,30 +287,8 @@ async function recheckAfterSave(
   if (shown.length < ids.length) steps.push('после Save work в панели осталась часть файлов, значения проверены')
 }
 
-/**
- * Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
- * `skipped` receives the names left out when `skipMissing` is set.
- * `cache` keeps the names learned while selecting files, so a later group does not probe again.
- */
-export async function fillSelected(
-  doc: Document,
-  options: FillOptions,
-  steps: string[],
-  timing: Timing = DEFAULT_TIMING,
-  cache: NameCache = new Map(),
-  modifiers: ModifierMemory = {},
-  skipped: string[] = [],
-): Promise<void> {
-  throwIfCancelled(timing.cancel)
-  const page = preflightPage(doc)
-  if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(', ')}`)
-  const selectTiming = { settleMs: timing.settleMs, pollMs: timing.pollMs, cancel: timing.cancel }
-  const ids = options.files
-    ? await selectFiles(doc, options.files, steps, selectTiming, cache, modifiers, options.skipMissing ? skipped : null)
-    : locatePortal(doc)
-        .tiles.filter((tile) => tile.selected)
-        .map((tile) => tile.fileId)
-  if (skipped.length > 0) steps.push(`пропущено ${skipped.length}: нет в портале`)
+/** Fills the panel for the files `ids` selected on the current page; with `options.save` also saves them. */
+async function fillIds(doc: Document, options: FillOptions, ids: readonly string[], steps: string[], timing: Timing): Promise<void> {
   if (ids.length === 0) throw new Error('в портале не выбран ни один файл')
   await waitSettled(doc, ids, timing)
   const panel = preflightPanel(doc)
@@ -346,4 +326,77 @@ export async function fillSelected(
     steps.push('Save work нажата, сохранено')
     await recheckAfterSave(doc, options, ids, timing, steps)
   }
+}
+
+/**
+ * Fills the named files wherever they are in the paginated list. The search starts on page 1 and goes on with
+ * `Next` until every file is found or the last page is done. A selection may not survive a page change, so the
+ * files of each page are selected, filled and saved before the next page is opened. Ends on the last page visited.
+ */
+async function fillAcrossPages(
+  doc: Document,
+  options: FillOptions & { readonly files: readonly string[] },
+  steps: string[],
+  timing: Timing,
+  cache: NameCache,
+  modifiers: ModifierMemory,
+  skipped: string[],
+): Promise<void> {
+  const selectTiming = { settleMs: timing.settleMs, pollMs: timing.pollMs, cancel: timing.cancel }
+  const pageTiming: PageTiming = { pageMs: timing.panelMs, pollMs: timing.pollMs, stableMs: timing.stableMs, cancel: timing.cancel }
+  const paged = locatePaginator(doc) !== null
+  let remaining = [...options.files]
+  let filled = 0
+  let pages = 0
+  await goToFirstPage(doc, pageTiming)
+  for (;;) {
+    pages++
+    const { idsByName, ambiguous } = await findOnPage(doc, remaining, steps, selectTiming, cache)
+    if (ambiguous.size > 0) throw new Error(`на странице портала несколько файлов с именем: ${[...ambiguous].join(', ')}`)
+    if (idsByName.size > 0) {
+      const ids = [...new Set(idsByName.values())]
+      if (paged) steps.push(`страница портала ${pages}: найдено файлов ${idsByName.size}`)
+      await selectIds(doc, ids, steps, selectTiming, modifiers)
+      await fillIds(doc, options, ids, steps, timing)
+      filled += idsByName.size
+      remaining = remaining.filter((name) => !idsByName.has(name))
+    }
+    if (remaining.length === 0 || !(await goToNextPage(doc, pageTiming))) break
+  }
+  if (remaining.length === 0) return
+  // with nothing found at all it stays an error, so the caller reloads the page and looks again
+  if (!options.skipMissing || filled === 0) {
+    const where = paged ? `просмотрено страниц: ${pages}` : 'ищу только на текущей странице'
+    throw new Error(`${FILES_MISSING_TEXT} (${where}): ${remaining.join(', ')}`)
+  }
+  skipped.push(...remaining)
+  steps.push(`пропущено ${skipped.length}: нет в портале`)
+}
+
+/**
+ * Runs the whole job; resolves when done and rejects with a readable Error. `steps` is appended as it goes.
+ * `skipped` receives the names left out when `skipMissing` is set.
+ * `cache` keeps the names learned while selecting files, so a later group does not probe again.
+ */
+export async function fillSelected(
+  doc: Document,
+  options: FillOptions,
+  steps: string[],
+  timing: Timing = DEFAULT_TIMING,
+  cache: NameCache = new Map(),
+  modifiers: ModifierMemory = {},
+  skipped: string[] = [],
+): Promise<void> {
+  throwIfCancelled(timing.cancel)
+  const page = preflightPage(doc)
+  if (!page.ok) throw new Error(`не та страница портала, не найдено: ${page.missing.join(', ')}`)
+  const files = options.files
+  if (files) {
+    await fillAcrossPages(doc, { ...options, files }, steps, timing, cache, modifiers, skipped)
+    return
+  }
+  const ids = locatePortal(doc)
+    .tiles.filter((tile) => tile.selected)
+    .map((tile) => tile.fileId)
+  await fillIds(doc, options, ids, steps, timing)
 }

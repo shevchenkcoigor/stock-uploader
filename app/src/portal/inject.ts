@@ -17,7 +17,7 @@ export interface JobState {
 }
 
 /** Raise when the contract with Rust changes: a page holding an older object gets it replaced. */
-export const PORTAL_VERSION = 4
+export const PORTAL_VERSION = 5
 
 export interface StockPortal {
   readonly version: number

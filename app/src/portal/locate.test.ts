@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import FIXTURE from './__fixtures__/uploads-page.html?raw'
-import { locatePortal, preflightPage, preflightPanel } from './locate'
+import { locatePaginator, locatePortal, preflightPage, preflightPanel } from './locate'
 
 function element(selector: string): Element {
   const found = document.querySelector(selector)
@@ -148,5 +148,56 @@ describe('portal locators', () => {
   it('lists missing page elements and does not throw', () => {
     document.body.innerHTML = '<div></div>'
     expect(preflightPage(document)).toEqual({ ok: false, missing: ['tiles', 'selectAll'] })
+  })
+})
+
+describe('locatePaginator', () => {
+  const list = (items: string): string => `<ul class="the-paginator-list"><li>Go to Page</li><li><input name="searchPage"></li><li>|</li>${items}</ul>`
+  const link = (text: string, current = false): string =>
+    `<li><a class="${current ? 'blue bleu-de-france-text' : 'grey dove-text'}">${text}</a></li>`
+  const show = (items: string): void => {
+    document.body.innerHTML = `<div data-t="core-pagination"><form>${list(items)}</form></div>`
+  }
+
+  it('is null without a paginator (a single page)', () => {
+    document.body.innerHTML = FIXTURE
+    expect(locatePaginator(document)).toBeNull()
+    document.body.innerHTML = '<div data-t="core-pagination"></div>'
+    expect(locatePaginator(document)).toBeNull()
+  })
+
+  it('first page: no Prev, has Next', () => {
+    show(link('1', true) + link('2') + link('3') + link('Next'))
+    const paginator = locatePaginator(document)
+    expect(paginator?.current).toBe(1)
+    expect(paginator?.prev).toBeNull()
+    expect(paginator?.next?.textContent).toBe('Next')
+  })
+
+  it('middle page: both Prev and Next', () => {
+    show(link('Prev') + link('1') + link('2', true) + link('3') + link('Next'))
+    const paginator = locatePaginator(document)
+    expect(paginator?.current).toBe(2)
+    expect(paginator?.prev?.textContent).toBe('Prev')
+    expect(paginator?.next).not.toBeNull()
+  })
+
+  it('last page: no Next', () => {
+    show(link('Prev') + link('1') + link('2') + link('3', true))
+    const paginator = locatePaginator(document)
+    expect(paginator?.current).toBe(3)
+    expect(paginator?.next).toBeNull()
+  })
+
+  it('finds a page link by its number, and none for a number that is not listed', () => {
+    show(link('Prev') + link('1') + link('7', true) + link('8') + link('Next'))
+    const paginator = locatePaginator(document)
+    expect(paginator?.pageLink(1)?.textContent).toBe('1')
+    expect(paginator?.pageLink(2)).toBeNull()
+  })
+
+  it('has no current page when the list marks none', () => {
+    show(link('1') + link('Next'))
+    expect(locatePaginator(document)?.current).toBeNull()
   })
 })

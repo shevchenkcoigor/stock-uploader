@@ -2,6 +2,8 @@
 // of `src/portal/locate.ts`), but alive. Tiles select by click (a plain click replaces the selection, a modifier
 // click adds), the side panel shows the chosen file's values, and Save work stores them on the server, so the
 // page survives `location.reload()`. A file the portal "does not list yet" is simply not rendered as a tile.
+// With the `paging` option of `reset` the list has several pages like the real one (paginator links with script
+// handlers, tiles rendered after a short delay).
 //
 // The server runs in the test launcher; the app opens it through STOCK_E2E_PORTAL_URL. Specs steer it over
 // plain HTTP (`/__control/...`), as they run in other processes.
@@ -14,6 +16,8 @@ export const portalFiles = [
   { id: FIRST_ID, name: 'first.jpg' },
   { id: FIRST_ID + 1, name: 'second.jpg' },
 ]
+
+const FILLER_ID = 2000000001
 
 const CATEGORIES = [
   'Animals',
@@ -67,6 +71,10 @@ const pixel = Buffer.from(encode({ data: Buffer.from([200, 100, 50, 255]), width
 const PAGE_SCRIPT = `
 const files = FILES
 const generation = GENERATION
+const pageSize = PAGE_SIZE
+const pagination = document.querySelector('[data-t="core-pagination"]')
+const pageCount = Math.max(1, Math.ceil(files.length / pageSize))
+let page = 1
 const selected = []
 const grid = document.querySelector('[data-t="assets-content-grid"]')
 const footer = document.querySelector('[data-t="asset-sidebar-footer-file-ids"]')
@@ -102,7 +110,7 @@ function render() {
   footer.lastChild.textContent = selected.length ? 'Original name(s): ' + names : ''
 }
 
-for (const file of files) {
+function addTile(file) {
   const tile = document.createElement('div')
   tile.setAttribute('role', 'option')
   tile.setAttribute('aria-selected', 'false')
@@ -122,6 +130,50 @@ for (const file of files) {
   })
   grid.append(tile)
 }
+
+// the real paginator: <a> without href and with a script handler; Prev is absent on the first page, Next on the
+// last, the current page has its own classes, only the first and last numbers and the neighbours are listed
+function renderPaginator() {
+  if (pageCount === 1) return
+  const shown = []
+  for (let number = 1; number <= pageCount; number++) {
+    if (number === 1 || number === pageCount || Math.abs(number - page) <= 1) shown.push(number)
+  }
+  const link = (text, current) =>
+    '<li><a class="' + (current ? 'blue bleu-de-france-text' : 'grey dove-text') + '">' + text + '</a></li>'
+  pagination.innerHTML =
+    '<form><ul class="the-paginator-list"><li>Go to Page</li><li><input name="searchPage"></li><li>|</li>' +
+    (page > 1 ? link('Prev', false) : '') +
+    shown.map((number) => link(number, number === page)).join('') +
+    (page < pageCount ? link('Next', false) : '') +
+    '</ul></form>'
+}
+
+// React renders the new page a little after the click: the grid is empty meanwhile, and the selection is gone
+function openPage(target) {
+  page = target
+  selected.length = 0
+  grid.replaceChildren()
+  loadPanel()
+  render()
+  renderPaginator()
+  setTimeout(() => {
+    files.slice((page - 1) * pageSize, page * pageSize).forEach(addTile)
+    render()
+  }, 80)
+}
+
+pagination.addEventListener('click', (event) => {
+  const link = event.target.closest('a')
+  if (!link) return
+  const text = link.textContent.trim()
+  if (text === 'Next') openPage(page + 1)
+  else if (text === 'Prev') openPage(page - 1)
+  else if (/^[0-9]+$/.test(text)) openPage(Number(text))
+})
+
+files.slice(0, pageSize).forEach(addTile)
+renderPaginator()
 
 for (const option of TYPES_AND_CATEGORIES.types) typeSelect.add(new Option(option.text, option.value))
 categorySelect.add(new Option('', ''))
@@ -158,10 +210,10 @@ setInterval(async () => {
 }, 300)
 `
 
-function page(shown: Stored[], generation: number): string {
+function page(shown: Stored[], generation: number, pageSize: number): string {
   const types = TYPES.map((text, index) => ({ text, value: String(index + 1) }))
   const categories = CATEGORIES.map((text, index) => ({ text, value: String(CATEGORY_BASE + index) }))
-  const script = PAGE_SCRIPT.replace('FILES', JSON.stringify(shown)).replace('GENERATION', String(generation)).replaceAll(
+  const script = PAGE_SCRIPT.replace('FILES', JSON.stringify(shown)).replace('GENERATION', String(generation)).replace('PAGE_SIZE', String(pageSize)).replaceAll(
     'TYPES_AND_CATEGORIES',
     JSON.stringify({ types, categories }),
   )
@@ -205,6 +257,8 @@ export async function startFakePortal(): Promise<FakePortal> {
     ...file,
     values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
   }))
+  let pageSize = 100 // the real portal shows 100 tiles per page; one page means no paginator in the fake
+  let fillers: Stored[] = []
   let visible: string[] = []
   let later: string[] = []
   let loads = 0
@@ -232,8 +286,9 @@ export async function startFakePortal(): Promise<FakePortal> {
         response.setHeader('Content-Type', 'text/html; charset=utf-8')
         response.end(
           page(
-            stored.filter((file) => names.includes(file.name)),
+            [...fillers, ...stored.filter((file) => names.includes(file.name))],
             generation,
+            pageSize,
           ),
         )
         return
@@ -248,8 +303,15 @@ export async function startFakePortal(): Promise<FakePortal> {
       try {
         switch (url.pathname) {
           case '/__control/reset': {
-            const wanted = JSON.parse(text) as { visible: string[]; later: string[] }
+            const wanted = JSON.parse(text) as { visible: string[]; later: string[]; pageSize?: number; fillers?: number }
             ;({ visible, later } = wanted)
+            pageSize = wanted.pageSize ?? 100
+            // other people's files that come before ours in the list, so ours land on later pages
+            fillers = Array.from({ length: wanted.fillers ?? 0 }, (_, index) => ({
+              id: FILLER_ID + index,
+              name: `filler-${index + 1}.jpg`,
+              values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
+            }))
             loads = 0
             ready = 0
             generation += 1
@@ -259,7 +321,7 @@ export async function startFakePortal(): Promise<FakePortal> {
           }
           case '/__control/save': {
             const { ids, values } = JSON.parse(text) as { ids: number[]; values: Values }
-            const files = stored.filter((file) => ids.includes(file.id))
+            const files = [...fillers, ...stored].filter((file) => ids.includes(file.id))
             files.forEach((file) => (file.values = values))
             saved.push({ names: files.map((file) => file.name).sort(), ...values })
             return json({})
@@ -301,8 +363,12 @@ export function portalControl(port: number) {
       body: JSON.stringify(body ?? {}),
     })) as Response
   return {
-    /** Tiles of `visible` are on the page now; those of `later` appear when the page is loaded again. */
-    reset: async (visible: string[], later: string[] = []) => void (await call('reset', { visible, later })),
+    /**
+     * Tiles of `visible` are on the page now; those of `later` appear when the page is loaded again.
+     * `paging` ({ pageSize, fillers }): `fillers` other files come before ours, `pageSize` tiles per page.
+     */
+    reset: async (visible: string[], later: string[] = [], paging?: { pageSize: number; fillers: number }) =>
+      void (await call('reset', { visible, later, ...paging })),
     state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number },
   }
 }
