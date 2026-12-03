@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::core::{categories, state};
 use crate::error::AppResult;
@@ -155,6 +156,70 @@ const FILES_MISSING_PREFIX: &str = "в портале нет файлов";
 /// Start of the error that the page script gives when the page is not the expected one.
 const WRONG_PAGE_PREFIX: &str = "не та страница портала";
 
+/// Where the portal window is, compared with the page the fill needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageCheck {
+    /// The target page: fill.
+    Right,
+    /// Another page of the same site: navigate to the target.
+    Navigate,
+    /// Another site (for example the Adobe login): leave it alone, a login may be in progress.
+    Elsewhere,
+}
+
+/// Whether `segment` is a locale path segment: `en`, or `en-US`.
+fn is_locale(segment: &str) -> bool {
+    let mut parts = segment.split('-');
+    let language = parts.next().unwrap_or("");
+    let region = parts.next();
+    parts.next().is_none()
+        && language.len() == 2
+        && language.bytes().all(|byte| byte.is_ascii_lowercase())
+        && region.is_none_or(|region| region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_uppercase()))
+}
+
+/// Whether both paths are the same Uploads page; a target of the form `/<locale>/uploads` accepts any locale.
+fn same_page(current: &str, target: &str) -> bool {
+    let (current, target) = (current.trim_end_matches('/'), target.trim_end_matches('/'));
+    if current == target {
+        return true;
+    }
+    let localized = |path: &'_ str| -> bool {
+        path.strip_prefix('/').and_then(|rest| rest.strip_suffix("/uploads")).is_some_and(is_locale)
+    };
+    localized(target) && localized(current)
+}
+
+/// Compares the window's address with the target: same host and page (trailing slash, query, fragment and, for the
+/// real portal, the locale are ignored) is `Right`.
+pub fn page_check(current: &Url, target: &Url) -> PageCheck {
+    if current.host_str() != target.host_str() || current.port_or_known_default() != target.port_or_known_default() {
+        return PageCheck::Elsewhere;
+    }
+    if same_page(current.path(), target.path()) { PageCheck::Right } else { PageCheck::Navigate }
+}
+
+/// Start of the error for a window that is on another site (login): it is waited out, never retried by reloading.
+const OFF_SITE_PREFIX: &str = "окно портала на ";
+
+/// The error for a window that is on another site.
+pub fn elsewhere_error(current: &Url) -> String {
+    format!(
+        "{OFF_SITE_PREFIX}{}, войдите в аккаунт Adobe и откройте страницу Uploads",
+        current.host_str().unwrap_or("другом сайте")
+    )
+}
+
+/// The error for a portal window that stays off the Uploads page after navigating (or navigation failed).
+pub fn uploads_failed_error(current: &Url) -> String {
+    format!("не удалось открыть страницу Uploads: окно на {current}")
+}
+
+/// Whether the error means the window is on another site.
+pub fn is_off_site_error(text: &str) -> bool {
+    text.trim_start().starts_with(OFF_SITE_PREFIX)
+}
+
 /// Whether a failed group may succeed after the portal has had time to list the uploaded files: the files are
 /// not on the page yet, or the page is not ready after a reload. Any other error is final.
 pub fn is_retryable_error(text: &str) -> bool {
@@ -195,6 +260,8 @@ pub enum Next {
     Cancel,
     /// Wait, reload the page and try the group again.
     Retry,
+    /// Wait without reloading until the window is back on the portal's site, then try the group again.
+    WaitForSite,
     /// Leave the group for later: its files are not in the portal yet, and the other groups must not wait for them.
     Defer,
 }
@@ -211,6 +278,9 @@ pub fn next_step(
 ) -> Next {
     if cancelled {
         return Next::Cancel;
+    }
+    if error.is_some_and(is_off_site_error) {
+        return if can_retry(wait_minutes, group_elapsed) { Next::WaitForSite } else { Next::Finish };
     }
     let Some(error) = error.filter(|error| is_retryable_error(error)) else {
         return Next::Finish;
@@ -496,6 +566,79 @@ pub fn mark_group_filled(conn: &Connection, category: &str, files: &[String], sk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn url(text: &str) -> Url {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn page_check_right_ignores_slash_query_and_fragment() {
+        let target = url("https://contributor.stock.adobe.com/en/uploads");
+        for current in [
+            "https://contributor.stock.adobe.com/en/uploads",
+            "https://contributor.stock.adobe.com/en/uploads/",
+            "https://contributor.stock.adobe.com/en/uploads?page=2#x",
+        ] {
+            assert_eq!(page_check(&url(current), &target), PageCheck::Right, "{current}");
+        }
+    }
+
+    #[test]
+    fn page_check_navigates_on_another_path_of_the_same_host() {
+        let target = url("https://contributor.stock.adobe.com/en/uploads");
+        assert_eq!(page_check(&url("https://contributor.stock.adobe.com/en/dashboard"), &target), PageCheck::Navigate);
+        assert_eq!(page_check(&url("https://contributor.stock.adobe.com/"), &target), PageCheck::Navigate);
+    }
+
+    #[test]
+    fn page_check_leaves_another_host_alone() {
+        let target = url("https://contributor.stock.adobe.com/en/uploads");
+        assert_eq!(page_check(&url("https://auth.services.adobe.com/en_US/index.html"), &target), PageCheck::Elsewhere);
+        let local = url("http://127.0.0.1:5000/uploads");
+        assert_eq!(page_check(&url("http://127.0.0.1:5001/uploads"), &local), PageCheck::Elsewhere);
+    }
+
+    #[test]
+    fn elsewhere_error_is_waited_out_not_retried() {
+        let text = elsewhere_error(&url("https://auth.services.adobe.com/x"));
+        assert!(is_off_site_error(&text));
+        assert!(!is_retryable_error(&text));
+        let early = Duration::from_secs(10);
+        assert_eq!(next_step(Some(&text), false, 5, early, 1), Next::WaitForSite);
+        assert_eq!(next_step(Some(&text), false, 5, early, 50), Next::WaitForSite);
+        assert_eq!(next_step(Some(&text), false, 0, early, 1), Next::Finish);
+        assert_eq!(next_step(Some(&text), false, 5, Duration::from_secs(300), 1), Next::Finish);
+        assert_eq!(next_step(Some(&text), true, 5, early, 1), Next::Cancel);
+    }
+
+    #[test]
+    fn any_locale_is_the_uploads_page_of_the_real_portal() {
+        let target = url("https://contributor.stock.adobe.com/en/uploads");
+        for path in ["/de/uploads", "/pt-BR/uploads/", "/fr/uploads?x=1"] {
+            let current = url(&format!("https://contributor.stock.adobe.com{path}"));
+            assert_eq!(page_check(&current, &target), PageCheck::Right, "{path}");
+        }
+        for path in ["/english/uploads", "/en/uploads/x", "/en-us/uploads", "/uploads"] {
+            let current = url(&format!("https://contributor.stock.adobe.com{path}"));
+            assert_eq!(page_check(&current, &target), PageCheck::Navigate, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_test_target_is_compared_exactly() {
+        let target = url("http://127.0.0.1:5000/uploads");
+        assert_eq!(page_check(&url("http://127.0.0.1:5000/de/uploads"), &target), PageCheck::Navigate);
+    }
+
+    #[test]
+    fn failed_navigation_names_the_current_url() {
+        let text = uploads_failed_error(&url("https://contributor.stock.adobe.com/en/dashboard"));
+        assert_eq!(
+            text,
+            "не удалось открыть страницу Uploads: окно на https://contributor.stock.adobe.com/en/dashboard"
+        );
+        assert!(!is_retryable_error(&text) && !is_off_site_error(&text));
+    }
 
     #[test]
     fn log_entry_has_a_summary_line_then_the_steps() {

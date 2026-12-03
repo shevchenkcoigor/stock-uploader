@@ -154,16 +154,62 @@ describe('the portal fill', () => {
     await screenshot('portal-paged')
   })
 
+  it('brings the window back to the uploads page when it was left on another page of the portal', async () => {
+    unfillFiles()
+    await setGroup(SECOND, '2', 'illustration')
+    await portal.reset([FIRST, SECOND])
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+    // the user clicked around: the window is on a page of the same site that is not the uploads page
+    await portal.goto(`http://127.0.0.1:${portalPort()}/somewhere-else`)
+    await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
+
+    await fillButton().click()
+    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2', { timeout: 60_000 })
+
+    const { saved, loads } = await portal.state()
+    expect(loads).toBe(2) // the first load is the reset, the second is the app navigating back
+    expect(saved.map((group) => group.names)).toEqual([[FIRST], [SECOND]])
+    await screenshot('portal-navigated-back')
+  })
+
+  it('leaves a window on another site alone, and fills once the user is back on the uploads page', async () => {
+    unfillFiles()
+    await setGroup(SECOND, '1', 'photo')
+    await portal.reset([FIRST, SECOND])
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+    // another port stands in for the Adobe login page
+    const { otherPort } = await portal.state()
+    await portal.goto(`http://127.0.0.1:${otherPort}/somewhere-else`)
+    await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
+
+    await fillButton().click()
+    await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполняется'))
+    // the app does not navigate, reload or fill a window on another site: the elsewhere page stays and is not loaded again
+    await browser.pause(3000) // a quiet period: nothing may happen, so there is no signal to wait for
+    expect(await portal.state()).toMatchObject({ saved: [], loads: 1, elsewhereReady: 1 })
+
+    // the user is back on the page: the fill goes on without a new press
+    await portal.goto(`http://127.0.0.1:${portalPort()}/uploads`)
+    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2', { timeout: 30_000 })
+    expect((await portal.state()).saved.map((group) => group.names)).toEqual([[FIRST, SECOND]])
+  })
+
   it('shows the filled files as «Заполнен» and marks them submitted', async () => {
     unfillFiles()
     seedFilledFiles()
     await openPage('2. Описание') // the page reads the queue again when it is opened
     await openPage('3. Загрузка')
     expect(statuses()).toEqual(['filled', 'filled'])
-    for (const name of [FIRST, SECOND]) {
-      await expect(rowOf(name)).toHaveText(expect.stringContaining('Заполнен'))
-      await rowOf(name).$('input[type="checkbox"]').click()
-    }
+    for (const name of [FIRST, SECOND]) await expect(rowOf(name)).toHaveText(expect.stringContaining('Заполнен'))
+    // a queue refresh can clear a tick made right before it (seen on Windows): tick what is missing until both stay
+    await browser.waitUntil(async () => {
+      for (const name of [FIRST, SECOND]) {
+        const box = rowOf(name).$('input[type="checkbox"]')
+        if (!(await box.isSelected())) await box.click()
+      }
+      await browser.pause(500) // a refresh, if one is coming, lands in this time
+      return (await rowOf(FIRST).$('input[type="checkbox"]').isSelected()) && (await rowOf(SECOND).$('input[type="checkbox"]').isSelected())
+    })
     await button('Отметить выбранные отправленными (2)').click()
     await expectText('Отмечено отправленными: 2')
     expect(statuses()).toEqual(['submitted', 'submitted'])
