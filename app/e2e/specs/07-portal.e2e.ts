@@ -34,7 +34,7 @@ const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
 let portal: ReturnType<typeof portalControl>
 const WAIT_FOR_RETRY_MS = 90_000 // the app waits 20 s before it reloads the page and looks again
 
-const fillButton = () => visiblePage().$('//button[starts-with(normalize-space(), "Заполн")]')
+const fillButton = () => visiblePage().$('//button[starts-with(@title, "Заполнит в открытом портале")]')
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
 
 /** Describe page: both selects of a file's row. */
