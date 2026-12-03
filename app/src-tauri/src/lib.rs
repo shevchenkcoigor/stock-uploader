@@ -38,6 +38,7 @@ pub fn run() {
         .manage(caption_cmd::CaptionControl::default())
         .manage(upload_cmd::UploadControl::default())
         .manage(portal_cmd::PortalControl::default())
+        .manage(portal_cmd::PortalEmbedGate::default())
         .invoke_handler(tauri::generate_handler![
             summary::status_summary,
             events::search_events,
@@ -59,6 +60,10 @@ pub fn run() {
             upload_cmd::upload_mark_submitted,
             upload_cmd::upload_mark_files_submitted,
             portal_cmd::portal_open,
+            portal_cmd::portal_embed_open,
+            portal_cmd::portal_embed_set_bounds,
+            portal_cmd::portal_embed_hide,
+            portal_cmd::portal_embed_close,
             portal_cmd::portal_fill,
             portal_cmd::portal_fill_uploaded,
             portal_cmd::portal_fill_cancel,

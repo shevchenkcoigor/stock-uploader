@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Pager } from '../components/Pager'
+import { PortalPanel } from '../components/PortalPanel'
 import { ProgressBar } from '../components/ProgressBar'
 import { openFile, useFileMenu } from '../components/useFileMenu'
 import { Thumb } from '../components/Thumb'
@@ -15,6 +16,7 @@ import {
 import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
+import { MIN_TABLE_HEIGHT, clampPanelHeight, defaultPanelHeight } from '../lib/portalBounds'
 import { collapseIssues, hasRealErrors, issuesSummary, portalReason, type FillIssue } from '../lib/portalError'
 import {
   STATE_VIEWS,
@@ -159,6 +161,23 @@ export function UploadPage({ active }: PageProps) {
   const [fillRun, setFillRun] = useState<{ total: number; signature: string } | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
 
+  // the portal is shown inside the window, under the table; it is only on screen while this page is
+  const [portalShown, setPortalShown] = useState(false)
+  // the panel sinks before it is taken off the page
+  const [portalClosing, setPortalClosing] = useState(false)
+  const [panelHeight, setPanelHeight] = useState(0)
+  const sectionRef = useRef<HTMLElement>(null)
+  // the card's own content (everything but the table) when the panel was opened: the card never gets smaller
+  // than it plus the table and panel minimums, so the page scrolls only when the window is that small
+  const [chrome, setChrome] = useState(0)
+  // from the toggle row down to the card's end, for the panel's largest height
+  const [below, setBelow] = useState(0)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLDivElement>(null)
+  const toggleRowRef = useRef<HTMLDivElement>(null)
+  // the backend could not embed the portal and opened a window: the button then focuses that window
+  const portalInWindow = useRef(false)
+
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
 
   const loadQueue = useCallback(() => {
@@ -287,6 +306,55 @@ export function UploadPage({ active }: PageProps) {
     }
   }
 
+  // the height the panel really has now (CSS may have shrunk it) and the page's visible height
+  const panelNow = (bar: HTMLElement) => bar.nextElementSibling?.getBoundingClientRect().height ?? panelHeight
+  const visibleHeight = () => pageRef.current?.clientHeight ?? 0
+
+  const dragSplitter = (event: PointerEvent<HTMLDivElement>) => {
+    const panel = panelNow(event.currentTarget)
+    const startY = event.clientY
+    const startHeight = panel
+    const bar = event.currentTarget
+    bar.setPointerCapture(event.pointerId)
+    const move = (next: globalThis.PointerEvent) => setPanelHeight(clampPanelHeight(startHeight + startY - next.clientY, visibleHeight(), below))
+    const stop = () => {
+      bar.removeEventListener('pointermove', move)
+      bar.removeEventListener('pointerup', stop)
+      bar.removeEventListener('pointercancel', stop)
+    }
+    bar.addEventListener('pointermove', move)
+    bar.addEventListener('pointerup', stop)
+    bar.addEventListener('pointercancel', stop)
+  }
+  const nudgeSplitter = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === 'ArrowUp' ? 24 : event.key === 'ArrowDown' ? -24 : 0
+    if (step === 0) return
+    event.preventDefault()
+    setPanelHeight(clampPanelHeight(panelNow(event.currentTarget) + step, visibleHeight(), below))
+  }
+
+  const showPanel = () => {
+    const card = sectionRef.current?.getBoundingClientRect()
+    const table = tableRef.current?.getBoundingClientRect()
+    const toggleRow = toggleRowRef.current?.getBoundingClientRect()
+    const under = card && toggleRow ? card.bottom - toggleRow.top : 0
+    setBelow(under)
+    setChrome(card && table ? card.height - table.height : 0)
+    setPanelHeight((now) => now || defaultPanelHeight(visibleHeight(), under))
+    setPortalShown(true)
+  }
+
+  const togglePortal = () => {
+    if (portalShown) {
+      setPortalClosing((now) => !now)
+      return
+    }
+    // after a fallback the embedded view is tried again: the user may have closed the window, and the backend
+    // may be able to embed now. If it can not, it focuses or recreates the window and the panel hides again.
+    portalInWindow.current = false
+    showPanel()
+  }
+
   const pause = () => {
     pauseRequested.current = true
     void uploadApi.pause()
@@ -336,8 +404,8 @@ export function UploadPage({ active }: PageProps) {
   const fileMenu = useFileMenu(failOpen)
 
   return (
-    <div className="flex h-full flex-col gap-4 p-6">
-      <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
+    <div ref={pageRef} className="flex h-full flex-col gap-4 overflow-y-auto p-6">
+      <section ref={sectionRef} className="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="shrink-0 whitespace-nowrap">
             <h2 className="text-base font-semibold">Очередь загрузки</h2>
@@ -358,9 +426,6 @@ export function UploadPage({ active }: PageProps) {
               className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
             >
               Загрузить
-            </button>
-            <button type="button" className={secondary} onClick={() => void uploadApi.openPortal()}>
-              Открыть портал
             </button>
           </div>
         </div>
@@ -447,7 +512,7 @@ export function UploadPage({ active }: PageProps) {
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div ref={tableRef} className="flex-1 overflow-auto" style={{ minHeight: MIN_TABLE_HEIGHT }}>
           <table className="w-full table-fixed border-collapse text-sm">
             <colgroup>
               {COLUMNS.map(({ field, width }) => (
@@ -541,6 +606,48 @@ export function UploadPage({ active }: PageProps) {
         </div>
 
         <Pager total={ordered.length} pageSize={PAGE_SIZE} page={shownPage} onPage={setPage} />
+        <div ref={toggleRowRef} className="flex items-center gap-3">
+          <button type="button" className={secondary} onClick={togglePortal}>
+            {portalShown && !portalClosing ? 'Закрыть портал' : 'Открыть портал'}
+          </button>
+        </div>
+        {portalShown && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Граница между таблицей и порталом"
+              tabIndex={0}
+              onPointerDown={dragSplitter}
+              onKeyDown={nudgeSplitter}
+              className="-my-1.5 h-1.5 shrink-0 cursor-row-resize touch-none rounded bg-line outline-none hover:bg-line-strong focus-visible:ring-2 focus-visible:ring-accent"
+            />
+            <PortalPanel
+              height={panelHeight}
+              hidden={(!active && !filling) || askingKey || fileMenu.menu !== null}
+              watch={sectionRef}
+              chrome={chrome}
+              anchor={toggleRowRef}
+              clip={pageRef}
+              closing={portalClosing}
+              onClose={() => setPortalClosing(true)}
+              onClosed={() => {
+                setPortalShown(false)
+                setPortalClosing(false)
+              }}
+              onFallback={() => {
+                portalInWindow.current = true
+                setPortalShown(false)
+                setPortalClosing(false)
+              }}
+              onFail={(reason) => {
+                setPortalShown(false)
+                setPortalClosing(false)
+                say(`Портал: ${reason}`, true)
+              }}
+            />
+          </>
+        )}
         <div className="flex items-center gap-3">
           <p
             aria-live="polite"
