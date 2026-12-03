@@ -452,6 +452,7 @@ fn capitalized(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::core::caption::tests::fake_claude;
 
     #[test]
@@ -593,6 +594,7 @@ mod tests {
         assert!(run_captured("/nonexistent/claude", &[], Duration::from_secs(1)).is_err());
     }
 
+    #[cfg(unix)]
     const SECS_30: Duration = Duration::from_secs(30);
 
     #[cfg(unix)]
