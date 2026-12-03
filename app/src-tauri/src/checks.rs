@@ -33,6 +33,39 @@ fn nvm_bins() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// File names Claude Code installs as: a native `.exe` is preferred over the npm `.cmd` shim on Windows.
+fn claude_names(windows: bool) -> &'static [&'static str] {
+    if windows { &["claude.exe", "claude.cmd"] } else { &["claude"] }
+}
+
+/// The usual Windows install directories (native installer, npm, `claude migrate-installer`).
+fn windows_dirs(home: &Path, appdata: Option<&Path>, local_appdata: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join(".local").join("bin"), home.join(".claude").join("local")];
+    if let Some(appdata) = appdata {
+        dirs.push(appdata.join("npm"));
+    }
+    if let Some(local) = local_appdata {
+        dirs.push(local.join("Programs").join("claude"));
+        dirs.push(local.join("Programs").join("claude-code"));
+    }
+    dirs.push(home.join(".bun").join("bin"));
+    dirs
+}
+
+/// Every candidate executable: each directory in order, and in it each name in order.
+fn candidates(dirs: impl IntoIterator<Item = PathBuf>, names: &[&str]) -> Vec<PathBuf> {
+    dirs.into_iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).collect()
+}
+
+fn usual_dirs() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let var = |name| std::env::var_os(name).map(PathBuf::from);
+        windows_dirs(&dirs::home_dir().unwrap_or_default(), var("APPDATA").as_deref(), var("LOCALAPPDATA").as_deref())
+    } else {
+        CLAUDE_DIRS.iter().map(|dir| home_relative(dir)).chain(nvm_bins()).collect()
+    }
+}
+
 fn on_path() -> Vec<PathBuf> {
     std::env::var_os("PATH").map(|paths| std::env::split_paths(&paths).collect()).unwrap_or_default()
 }
@@ -53,8 +86,9 @@ pub fn find_claude(configured: &str) -> Option<PathBuf> {
     if stand_in_only {
         return None;
     }
-    let dirs = on_path().into_iter().chain(CLAUDE_DIRS.iter().map(|dir| home_relative(dir))).chain(nvm_bins());
-    dirs.map(|dir| dir.join("claude")).find(|path| is_file(path))
+    candidates(on_path().into_iter().chain(usual_dirs()), claude_names(cfg!(windows)))
+        .into_iter()
+        .find(|path| is_file(path))
 }
 
 fn is_file(path: &Path) -> bool {
@@ -185,5 +219,18 @@ mod tests {
     fn a_message_shown_alone_starts_with_a_capital() {
         assert_eq!(capitalized("нет соединения: x"), "Нет соединения: x");
         assert_eq!(capitalized(""), "");
+    }
+
+    #[test]
+    fn the_first_existing_candidate_wins_and_exe_beats_cmd() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(first.path().join("claude.cmd"), "").unwrap();
+        std::fs::write(second.path().join("claude.exe"), "").unwrap();
+        let dirs = [first.path().to_path_buf(), second.path().to_path_buf()];
+        let found = candidates(dirs.clone(), claude_names(true)).into_iter().find(|path| is_file(path));
+        assert_eq!(found, Some(first.path().join("claude.cmd")));
+        std::fs::write(first.path().join("claude.exe"), "").unwrap();
+        let found = candidates(dirs, claude_names(true)).into_iter().find(|path| is_file(path));
+        assert_eq!(found, Some(first.path().join("claude.exe")));
     }
 }
