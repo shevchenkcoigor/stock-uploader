@@ -217,7 +217,8 @@ describe('the portal fill', () => {
     await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
 
     await button('Загрузить').click()
-    await browser.waitUntil(counterIs('Заполнено 2 из 2'), { timeout: 60_000 })
+    // the counter text still shows the previous case's result, so the files' status is the signal
+    await browser.waitUntil(() => statuses().join() === 'filled,filled', { timeout: 60_000 })
 
     const { saved, loads } = await portal.state()
     expect(loads).toBe(2) // the first load is the reset, the second is the app navigating back
@@ -243,7 +244,7 @@ describe('the portal fill', () => {
 
     // the user is back on the page: the fill goes on without a new press
     await portal.goto(`http://127.0.0.1:${portalPort()}/uploads`)
-    await browser.waitUntil(counterIs('Заполнено 2 из 2'), { timeout: 30_000 })
+    await browser.waitUntil(() => statuses().join() === 'filled,filled', { timeout: 30_000 })
     expect((await portal.state()).saved.map((group) => group.names)).toEqual([[FIRST, SECOND]])
   })
 
