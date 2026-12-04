@@ -8,7 +8,7 @@ import { viewOf } from '../../lib/status'
 const MIN_BULK = 2 // below this a file is edited in the side panel instead
 
 const selectClass =
-  'h-8 rounded-md border border-line-strong bg-surface px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50'
+  'h-8 max-w-full rounded-md border border-line-strong bg-surface px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50'
 
 interface Props {
   marked: number
@@ -46,7 +46,7 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
   }
 
   return (
-    <div className="flex items-center gap-2 rounded-md bg-sunken px-3 py-2">
+    <div className="flex flex-wrap items-center gap-2 rounded-md bg-sunken px-3 py-2">
       {showSelectAll && (
         <input
           type="checkbox"
@@ -66,7 +66,7 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
         onChange={(event) => setTag(event.target.value)}
         onKeyDown={(event) => event.key === 'Enter' && apply()}
         placeholder="Тег для всех — Enter"
-        className="h-8 min-w-0 flex-1 select-text rounded-md border border-line-strong bg-surface px-3 text-sm outline-none placeholder:text-ink-muted focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        className="h-8 min-w-48 flex-1 select-text rounded-md border border-line-strong bg-surface px-3 text-sm outline-none placeholder:text-ink-muted focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
       />
       <select value={category} disabled={!enabled} onChange={(event) => setCategory(event.target.value)} className={selectClass}>
         <option value="">Категория</option>

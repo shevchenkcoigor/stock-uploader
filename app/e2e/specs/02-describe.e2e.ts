@@ -278,6 +278,42 @@ describe('the Describe page', () => {
     expect(await rowNames()).toEqual([FIRST, SECOND])
   })
 
+  it('keeps every bulk-bar control inside the bar at a narrow window', async () => {
+    const NARROW = 900
+    const { width, height } = await browser.getWindowSize()
+    const innerWidth = () => browser.execute(() => window.innerWidth)
+    try {
+      await browser.setWindowSize(NARROW, height)
+      await browser.waitUntil(async () => (await innerWidth()) <= NARROW, { timeoutMsg: 'the window did not shrink' })
+      await bulkBar().waitForDisplayed()
+      await screenshot('describe-bulk-narrow')
+      const result = await browser.execute((bar: HTMLElement) => {
+        const section = bar.parentElement as HTMLElement
+        const within = (inner: DOMRect, outer: DOMRect) =>
+          inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5
+        const outer = bar.getBoundingClientRect()
+        const controls = [...bar.querySelectorAll('input, select, button')].map((element) => ({
+          name: element.getAttribute('aria-label') ?? element.textContent ?? element.getAttribute('placeholder') ?? '',
+          inside: within(element.getBoundingClientRect(), outer),
+        }))
+        return {
+          controls,
+          barInSection: within(outer, section.getBoundingClientRect()),
+          barScrolls: bar.scrollWidth > bar.clientWidth,
+          sectionScrolls: section.scrollWidth > section.clientWidth,
+        }
+      }, await bulkBar())
+      expect(result.controls).toHaveLength(8) // list view: the tag input, six selects and the button
+      expect(result.controls.filter((control) => !control.inside)).toEqual([])
+      expect(result.barInSection).toBe(true)
+      expect(result.barScrolls).toBe(false)
+      expect(result.sectionScrolls).toBe(false)
+    } finally {
+      await browser.setWindowSize(width, height)
+      await browser.waitUntil(async () => (await innerWidth()) > NARROW, { timeoutMsg: 'the window did not grow back' })
+    }
+  })
+
   it('filters by status', async () => {
     const filter = visiblePage().$('select[aria-label="Фильтр по статусу"]')
     await choose(filter, 'review')
