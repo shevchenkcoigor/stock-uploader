@@ -21,14 +21,19 @@ cd app && npm run tauri dev  # разработка с горячей перез
 ```
 
 Нужны Node 22+ и Rust (https://rustup.rs); на Linux ещё `libwebkit2gtk-4.1-dev`,
-`libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`. Результат лежит в
+`libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libdbus-1-dev`. Результат лежит в
 `app/src-tauri/target/release/bundle/`:
 - macOS: `macos/Stock Uploader.app` (запуск: `open "…/Stock Uploader.app"`) и `dmg/`;
 - Windows: `msi/` и `nsis/` (не проверялось);
 - Linux: `appimage/` и `deb/` (не проверялось).
 
+Linux x64 (релиз): `.AppImage` (`chmod +x "Stock Uploader_X.Y.Z_amd64.AppImage"` и запуск; именно он обновляется сам)
+или `.deb` (`sudo apt install ./Stock\ Uploader_X.Y.Z_amd64.deb`; обновляется только новой установкой). Нужны
+WebKitGTK 4.1 (в `.deb` он указан зависимостью) и хранилище секретов (Secret Service: GNOME Keyring или KWallet).
+Linux arm64 не собирается.
+
 Tauri не собирает под чужую ОС: Windows-версию нужно собирать на Windows, macOS-версию на macOS
-(в CI собираются все три). Для пользователя собранного приложения Node и Rust не нужны, только
+(в CI собираются все три, релиз тоже: macOS arm64 и x64, Windows и Linux x64). Для пользователя собранного приложения Node и Rust не нужны, только
 установленный и авторизованный Claude Code (`claude`); API-ключ не нужен.
 
 Сборка не подписана сертификатом Apple (подпись ad-hoc): на компьютере, где она собрана, запускается без
@@ -48,7 +53,7 @@ xattr -cr "/Applications/Stock Uploader.app"
 `app/src-tauri/tauri.conf.json`). Если версия новее, вверху окна появляется баннер «Доступна версия X»;
 «Обновить и перезапустить» делает бэкап `state.db`, скачивает установщик, проверяет его подпись и
 перезапускает приложение. Ручная проверка: «Настройки → Обновления». Нет сети или релиза — приложение
-работает как обычно. Платформы: macOS и Windows (Linux AppImage не проверялся).
+работает как обычно. Платформы: macOS, Windows и Linux x64 (только AppImage; `.deb` не обновляется сам; Linux не проверялся).
 
 Выпуск версии:
 1. Поднять `version` в `app/src-tauri/tauri.conf.json` (и в `Cargo.toml`), смержить через PR.
@@ -56,7 +61,7 @@ xattr -cr "/Applications/Stock Uploader.app"
    прогонит те же проверки, что и CI, и соберёт подписанные установщики и `latest.json` в **черновик**
    Release. Установленные приложения черновик не видят.
 3. Скачать установщик из черновика на странице Releases и проверить руками (в том числе загрузку по SFTP).
-   Убедиться, что в `latest.json` есть и macOS (`darwin-aarch64`, `darwin-x86_64`), и `windows-x86_64`.
+   Убедиться, что в `latest.json` есть macOS (`darwin-aarch64`, `darwin-x86_64`), `windows-x86_64` и `linux-x86_64` (AppImage).
 4. Опубликовать: кнопка «Publish release» или `gh release edit vX.Y.Z --draft=false --latest`. С этого
    момента приложения получают обновление. Если сборка плохая — не публиковать, а удалить черновик и тег.
 
@@ -349,6 +354,10 @@ WebKit останавливает анимацию, и два случая (`З�
    - Размер окна меняется: панель и портал остаются на месте друг друга, без сдвига и мерцания.
    - Windows и Linux: если встроить портал не получилось, он открывается отдельным окном, панель не показывается,
      повторное нажатие «Открыть портал» пробует встроить снова или выводит это окно.
+
+10. Linux (AppImage и `.deb` из черновика релиза): запускается, окно открывается; SFTP-пароль сохраняется и
+    остаётся после перезагрузки (Secret Service), `claude` находится при запуске из меню, а не из терминала;
+    баннер обновления и «Обновить и перезапустить» работают из AppImage.
 
 ## Что не проверено или не доделано
 
