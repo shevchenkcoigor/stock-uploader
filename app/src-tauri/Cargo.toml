@@ -1,6 +1,6 @@
 [package]
 name = "stock-uploader"
-version = "0.1.1"
+version = "0.2.0"
 description = "Stock Uploader"
 authors = []
 license = ""
