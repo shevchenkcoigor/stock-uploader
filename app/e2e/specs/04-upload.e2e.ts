@@ -11,7 +11,6 @@ import {
   field,
   openPage,
   pointAtServer,
-  progressSeries,
   recordProgress,
   rowOf,
   scanCaptionApprove,
@@ -19,6 +18,7 @@ import {
   startFile,
   statuses,
   visiblePage,
+  waitForApp,
 } from '../support.ts'
 
 const [FIRST, SECOND] = pictureNames
@@ -26,16 +26,6 @@ const MARK = (count: number) => `Отметить выбранные отпра�
 const headerBox = () => visiblePage().$('input[aria-label="Выбрать все файлы"]')
 const fileBox = (name: string) => visiblePage().$(`input[aria-label="Выбрать ${name}"]`)
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
-
-/** What each progress bar shows right now, by its label (the series only holds what the observer saw). */
-const barValues = (labels: string[]) =>
-  browser.execute(
-    (names: string[]) =>
-      Object.fromEntries(
-        names.map((name) => [name, Number(document.querySelector(`[role="progressbar"][aria-label="${name}"]`)?.getAttribute('aria-valuenow'))]),
-      ),
-    labels,
-  )
 
 const headerIndeterminate = () =>
   browser.execute(() => {
@@ -78,17 +68,24 @@ describe('the Upload page', () => {
     // the files are stored and the app has recorded them: the state the bars must end in
     await browser.waitUntil(() => statuses().join() === 'uploaded,uploaded')
     expect([...server.files.keys()].sort()).toHaveLength(pictureNames.length)
-    // the bars ease to their last value after the report: wait for what they show, not for a time
-    await browser.waitUntil(async () => {
-      const shown = await barValues(labels)
-      return labels.every((label) => shown[label] === 100)
-    })
-
-    // the run is over for the page too: the report is shown and the button is free, so the next case starts idle
-    await expectText('Загружено: 2 из 2, ошибок: 0')
-    await browser.waitUntil(async () => !(await button('Пауза').isEnabled()))
-
-    const series = await progressSeries()
+    // The run is over for the page: every bar shows its last value (they ease to it after the report), the report
+    // is shown and the button is free, so the next case starts idle. The fill that follows the upload opens the
+    // portal window at this moment, and an element search then gets no answer: one cheap script per poll.
+    const series = await waitForApp(
+      () => {
+        const page = document.querySelector('main > div:not([hidden])')
+        const bars = [...(page?.querySelectorAll('[role="progressbar"]') ?? [])]
+        const pause = [...(page?.querySelectorAll('button') ?? [])].find((node) => node.textContent?.trim() === 'Пауза')
+        const at100 = bars.filter((bar) => bar.getAttribute('aria-valuenow') === '100').length
+        const watched = (window as unknown as { e2eBars?: Record<string, number[]> }).e2eBars ?? {}
+        return {
+          state: `bars=${at100}/${bars.length} report=${page?.textContent?.includes('Загружено: 2 из 2, ошибок: 0') ? 'yes' : 'no'} pause=${pause?.hasAttribute('disabled') ? 'disabled' : 'enabled'}`,
+          series: watched,
+        }
+      },
+      ({ state }) => /^bars=(\d+)\/\1 report=yes pause=disabled$/.test(state) && !state.startsWith('bars=0/'),
+      'the bars did not reach 100 with the report shown and «Пауза» disabled',
+    ).then((last) => last.series)
     expect(Object.keys(series)).toEqual(expect.arrayContaining(labels))
     for (const label of Object.keys(series)) {
       const values = series[label]

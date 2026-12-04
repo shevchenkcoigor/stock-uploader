@@ -414,17 +414,24 @@ export async function closePortalWindows(): Promise<void> {
   await switchToAppWindow()
 }
 
-/** The most a script may run before WebDriver gives up on it; `reloadPage` sets the same, set again so the polls below do not depend on it. */
+/**
+ * The most a script may run before WebDriver gives up on it. `reloadPage` sets the same for the whole session, so
+ * this is the standing value of every spec; the polls below set it again so they do not depend on that.
+ */
 const SCRIPT_TIMEOUT_MS = 2000
+const POLL_INTERVAL_MS = 250
+/** Overall limits of the polls; both are shorter than the case timeout, so their own message is shown. */
+const APP_WAIT_MS = 30_000
+const FILL_WAIT_MS = 45_000
 
 /**
  * Runs `script` in the app window. WebKit answers «script timeout» when the page does not respond within the script
  * timeout (the window is busy opening the portal); that gives `undefined`, so a poll asks again, and the error goes
  * to `lastError` for the failure message. Any other error is rethrown.
  */
-async function pollApp(script: () => string, lastError: { error?: Error }): Promise<string | undefined> {
+async function pollApp<T>(script: () => T, lastError: { error?: Error }): Promise<T | undefined> {
   try {
-    return await browser.execute(script)
+    return (await browser.execute(script)) as T
   } catch (error) {
     if (error instanceof Error && /script timeout/i.test(error.message)) {
       lastError.error = error
@@ -435,10 +442,53 @@ async function pollApp(script: () => string, lastError: { error?: Error }): Prom
 }
 
 /**
+ * Polls `script` in the app window until `settled` accepts its value, and returns that value. For the moment right
+ * after an upload, while the app is busy opening the portal window for the fill that follows: an element search
+ * (`expectText`, `isEnabled`) or a bare `execute` that lands then never gets an answer, and `pollApp` turns that
+ * «script timeout» into "ask again". The script returns a state (a string or JSON-able value) that says what is
+ * still missing; the last one is in the failure message. The script timeout stays at `SCRIPT_TIMEOUT_MS`, the value
+ * `reloadPage` already sets for every spec.
+ */
+export async function waitForApp<T>(script: () => T, settled: (state: T) => boolean, what: string, timeout = APP_WAIT_MS): Promise<T> {
+  await browser.setTimeout({ script: SCRIPT_TIMEOUT_MS })
+  const lastError: { error?: Error } = {}
+  let last: T | undefined
+  await browser.waitUntil(
+    async () => {
+      const state = await pollApp(script, lastError)
+      if (state === undefined) return false
+      last = state
+      return settled(state)
+    },
+    {
+      timeout,
+      interval: POLL_INTERVAL_MS,
+      timeoutMsg: () => `${what}; last state: ${JSON.stringify(last)}; last WebDriver error: ${lastError.error?.message ?? 'none'}`,
+    },
+  )
+  return last as T
+}
+
+/** Waits for `text` on the visible page without an element search, so a window busy opening the portal does not hang it. */
+export async function waitForText(text: string): Promise<void> {
+  await waitForApp(
+    () => document.querySelector('main > div:not([hidden])')?.textContent ?? '',
+    (shown) => shown.includes(text),
+    `the page did not show «${text}»`,
+  )
+}
+
+/**
  * Ends the portal fill that follows an upload when the spec has no fake portal listing the files: the fill opens a
  * portal and waits for it to be ready, so it is cancelled (what a user would do), and the portal window it opened is closed.
  */
 export async function cancelFill(): Promise<void> {
+  await pressCancel()
+  await closePortalWindows()
+}
+
+/** Presses «Отмена» of the running fill and waits until it is gone; the portal window stays as it is. */
+export async function pressCancel(timeout = FILL_WAIT_MS): Promise<void> {
   // One cheap script per poll instead of an xpath search: the app is busy opening the portal window while the
   // fill starts, and a search that lands in that moment ends with «script timeout», which only means "not yet".
   // The button is pressed once. After a press, or after it was seen, its absence is the end of the fill: a reply
@@ -472,10 +522,9 @@ export async function cancelFill(): Promise<void> {
       return (seen || pressed) && state === 'absent'
     },
     {
-      timeout: 45_000, // shorter than the case timeout, so the message below is shown
-      interval: 250,
+      timeout,
+      interval: POLL_INTERVAL_MS,
       timeoutMsg: () => `the portal fill did not start, or did not stop after «Отмена» (last WebDriver error: ${lastError.error?.message ?? 'none'})`,
     },
   )
-  await closePortalWindows()
 }
