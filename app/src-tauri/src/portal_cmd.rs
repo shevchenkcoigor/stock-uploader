@@ -20,7 +20,7 @@ use crate::db;
 use crate::error::{AppError, AppResult};
 
 const PORTAL_LABEL: &str = "portal";
-const PORTAL_URL: &str = "https://contributor.stock.adobe.com/";
+const PORTAL_URL: &str = "https://contributor.stock.adobe.com/en/uploads";
 const PORTAL_TITLE: &str = "Adobe Stock Contributor Portal";
 const PORTAL_WIDTH: f64 = 1280.0;
 const PORTAL_HEIGHT: f64 = 900.0;
@@ -281,6 +281,34 @@ fn stop_job(window: &Webview) -> Option<portal::PortalState> {
     last
 }
 
+/// Makes sure the window is on the Uploads page. Another page of the portal is navigated to the target; another site (login) is left
+/// alone and reported as a wrong page. Returns the result to give back when the fill must not start.
+fn ensure_uploads_page(window: &Webview, cancel: &AtomicBool) -> AppResult<Option<PortalFillResult>> {
+    let target = portal_url()?;
+    let current = window.url().map_err(|error| AppError::Check(error.to_string()))?;
+    match portal::page_check(&current, &target) {
+        portal::PageCheck::Right => Ok(None),
+        portal::PageCheck::Elsewhere => Ok(Some(error_result(portal::elsewhere_error(&current)))),
+        portal::PageCheck::Navigate => {
+            if !navigate_and_wait(window, &target, cancel) {
+                let message = if cancel.load(Ordering::SeqCst) {
+                    portal::CANCELLED.to_string()
+                } else {
+                    let now = window.url().unwrap_or(current);
+                    portal::uploads_failed_error(&now)
+                };
+                return Ok(Some(error_result(message)));
+            }
+            let now = window.url().map_err(|error| AppError::Check(error.to_string()))?;
+            Ok(match portal::page_check(&now, &target) {
+                portal::PageCheck::Right => None,
+                portal::PageCheck::Navigate => Some(error_result(portal::uploads_failed_error(&now))),
+                portal::PageCheck::Elsewhere => Some(error_result(portal::elsewhere_error(&now))),
+            })
+        }
+    }
+}
+
 fn fill_blocking(
     app: &AppHandle,
     window: &Webview,
@@ -289,6 +317,9 @@ fn fill_blocking(
 ) -> AppResult<PortalFillResult> {
     let job_id = new_job_id();
     let options = FillOptions { job_id: &job_id, ..*options };
+    if let Some(result) = ensure_uploads_page(window, cancel)? {
+        return Ok(result);
+    }
     window.eval(INJECT_SCRIPT).map_err(eval_error)?;
     window.eval(portal::run_call(&options)?).map_err(eval_error)?;
     let started = Instant::now();
@@ -440,11 +471,24 @@ fn pause(cancel: &AtomicBool, seconds: u32) -> bool {
     !cancel.load(Ordering::SeqCst)
 }
 
+/// Navigates the window to `target` and waits until the page reports `complete`.
+fn navigate_and_wait(window: &Webview, target: &tauri::Url, cancel: &AtomicBool) -> bool {
+    if window.navigate(target.clone()).is_err() {
+        return false;
+    }
+    wait_loaded(window, cancel)
+}
+
 /// Reloads the portal page and waits until it reports `complete`.
 fn reload_and_wait(window: &Webview, cancel: &AtomicBool) -> bool {
     if window.eval("location.reload()").is_err() {
         return false;
     }
+    wait_loaded(window, cancel)
+}
+
+/// Waits (bounded by `LOAD_TIMEOUT`) until the page reports `complete`; false when cancelled.
+fn wait_loaded(window: &Webview, cancel: &AtomicBool) -> bool {
     // Give the navigation time to start, so the old page is not read as loaded.
     if !pause(cancel, 2) {
         return false;
@@ -493,10 +537,19 @@ fn fill_group(
             portal::Next::Defer => return GroupRun::Deferred(result),
             portal::Next::Cancel => {
                 // Only a result that the cancel itself ended (a retry that was still pending) becomes cancelled.
-                if error.is_some_and(portal::is_retryable_error) {
+                if error.is_some_and(|error| portal::is_retryable_error(error) || portal::is_off_site_error(error)) {
                     result.error = Some(portal::CANCELLED.to_string());
                 }
                 return GroupRun::Done(result);
+            }
+            portal::Next::WaitForSite => {
+                if !wait_for_site(app, window, wait_minutes, spent + group_started.elapsed(), cancel) {
+                    if cancel.load(Ordering::SeqCst) {
+                        result.error = Some(portal::CANCELLED.to_string());
+                    }
+                    return GroupRun::Done(result);
+                }
+                continue;
             }
             portal::Next::Retry => {}
         }
@@ -510,6 +563,26 @@ fn fill_group(
         }
         attempt += 1;
     }
+}
+
+/// How often the window's address is checked while waiting for the user to log in.
+const SITE_POLL: Duration = Duration::from_secs(2);
+
+/// Waits, without reloading, until the window is on the portal's site again; false when cancelled or the budget ended.
+fn wait_for_site(app: &AppHandle, window: &Webview, wait_minutes: u32, spent: Duration, cancel: &AtomicBool) -> bool {
+    let Ok(target) = portal_url() else { return false };
+    let started = Instant::now();
+    while portal::can_retry(wait_minutes, spent + started.elapsed()) {
+        let left = portal::minutes_left(wait_minutes, spent + started.elapsed());
+        let _ = app.emit(WAIT_EVENT, format!("жду вход в портал, осталось {left} мин"));
+        if !pause(cancel, SITE_POLL.as_secs() as u32) {
+            return false;
+        }
+        if window.url().is_ok_and(|url| portal::page_check(&url, &target) != portal::PageCheck::Elsewhere) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Turns a group's result into the final record (without emitting anything).
@@ -702,18 +775,11 @@ pub async fn portal_fill_uploaded(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
-        let window = wait_for_portal(&app, cancel)?;
-        let stop = match window.as_ref().map(|window| wait_for_uploads(&app, window, cancel)) {
-            None | Some(Landing::Cancelled) => Some(portal::CANCELLED),
-            Some(Landing::Ready) => None,
-            Some(Landing::Login) => Some(LOGIN_REQUIRED),
-            Some(Landing::TimedOut) => Some(LANDING_FAILED),
-        };
-        if let Some(reason) = stop {
+        let Some(window) = wait_for_portal(&app, cancel)? else {
             let results: Vec<_> = groups
                 .iter()
                 .map(|group| {
-                    let result = group_result(group, error_result(reason));
+                    let result = group_result(group, error_result(portal::CANCELLED));
                     emit_finished(&app, &result);
                     result
                 })
@@ -721,9 +787,6 @@ pub async fn portal_fill_uploaded(
             log_results(&results, save);
             notify_finished(&app, &results, wait_minutes);
             return Ok(results);
-        }
-        let Some(window) = window else {
-            return Ok(Vec::new());
         };
         let run = RunOptions { generative_ai, fictional, save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
@@ -741,16 +804,6 @@ pub async fn portal_fill_uploaded(
 /// How long to wait for the portal webview: the page opens the panel right before the command.
 const PORTAL_APPEAR_TIMEOUT: Duration = Duration::from_secs(15);
 const PORTAL_APPEAR_POLL: Duration = Duration::from_millis(200);
-const LANDING_FAILED: &str = "страница Uploads портала не открылась";
-/// The error when the portal shows the sign-in page; the panel stays open for the user to sign in.
-const LOGIN_REQUIRED: &str = "Вы не вошли в портал Adobe Stock. Войдите в панели портала и запустите заполнение снова";
-/// How long the portal may take to reach the Uploads page.
-const LANDING_TIMEOUT: Duration = Duration::from_secs(45);
-/// The page must look right for this many polls in a row, so a late redirect to the login page is still seen.
-const LANDING_STABLE_POLLS: u32 = 5;
-const LANDING_POLL: Duration = Duration::from_millis(500);
-const REAL_PORTAL_HOST: &str = "contributor.stock.adobe.com";
-const UPLOADS_PATH: &str = "en/uploads";
 
 /// Waits (bounded) for the `portal` webview to exist; `None` when the run was cancelled meanwhile.
 fn wait_for_portal(app: &AppHandle, cancel: &AtomicBool) -> AppResult<Option<Webview>> {
@@ -767,90 +820,6 @@ fn wait_for_portal(app: &AppHandle, cancel: &AtomicBool) -> AppResult<Option<Web
         }
         std::thread::sleep(PORTAL_APPEAR_POLL);
     }
-}
-
-/// The Uploads page for the portal address: on the real portal `/en/uploads`; any other address (the test fake
-/// page) is used as it is.
-fn uploads_url(portal: &tauri::Url) -> AppResult<tauri::Url> {
-    if portal.host_str() == Some(REAL_PORTAL_HOST) {
-        portal.join(UPLOADS_PATH).map_err(check_error)
-    } else {
-        Ok(portal.clone())
-    }
-}
-
-/// Hosts of the Adobe sign-in pages.
-const LOGIN_HOSTS: [&str; 3] = ["adobelogin.com", "auth.services.adobe.com", "ims-na1.adobelogin.com"];
-
-/// Whether `current` (the page's address) is a sign-in page: an `http(s)` page on a known Adobe sign-in host
-/// (or a subdomain of one), or any path with `signin` or `login`. An unparsable address, `about:blank` or an
-/// unknown host is not treated as a login, so the wait goes on.
-fn is_login_page(current: &str) -> bool {
-    let Ok(url) = current.parse::<tauri::Url>() else {
-        return false;
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
-    let path = url.path().to_lowercase();
-    let host = url.host_str().unwrap_or("");
-    let known = LOGIN_HOSTS.iter().any(|login| host == *login || host.ends_with(&format!(".{login}")));
-    known || path.contains("signin") || path.contains("login")
-}
-
-/// Whether the page is on the portal but not on Uploads, so it should be sent there. Only for the real portal.
-fn needs_navigation(current: &str, target: &tauri::Url) -> bool {
-    let Ok(url) = current.parse::<tauri::Url>() else {
-        return false;
-    };
-    url.host_str() == target.host_str() && target.path().contains("uploads") && !url.path().contains("uploads")
-}
-
-/// Where the portal webview ended up.
-enum Landing {
-    Ready,
-    Login,
-    Cancelled,
-    TimedOut,
-}
-
-/// Waits until the portal webview shows the Uploads page; reports the login page at once.
-fn wait_for_uploads(app: &AppHandle, window: &Webview, cancel: &AtomicBool) -> Landing {
-    let _ = app.emit(WAIT_EVENT, "проверяем страницу Uploads портала".to_string());
-    let Ok(target) = portal_url().and_then(|url| uploads_url(&url)) else {
-        return Landing::TimedOut;
-    };
-    let started = Instant::now();
-    let mut stable = 0;
-    let mut navigated = false;
-    while started.elapsed() < LANDING_TIMEOUT {
-        if cancel.load(Ordering::SeqCst) {
-            return Landing::Cancelled;
-        }
-        std::thread::sleep(LANDING_POLL);
-        let Some(current) =
-            query(window, "location.href").ok().and_then(|raw| serde_json::from_str::<String>(&raw).ok())
-        else {
-            continue;
-        };
-        if is_login_page(&current) {
-            return Landing::Login;
-        }
-        let loaded = query(window, "document.readyState").is_ok_and(|state| state.contains("complete"));
-        if !loaded {
-            stable = 0;
-        } else if !navigated && needs_navigation(&current, &target) {
-            navigated = true;
-            stable = 0;
-            let _ = window.eval(format!("location.assign({:?})", target.as_str()));
-        } else {
-            stable += 1;
-            if stable >= LANDING_STABLE_POLLS {
-                return Landing::Ready;
-            }
-        }
-    }
-    Landing::TimedOut
 }
 
 /// Writes one Журнал event per finished group, in a single protected run; with `save` a group that ended `done`
@@ -956,43 +925,6 @@ mod tests {
         assert_eq!(plan_open(Some(PortalMode::Embedded), true), OpenPlan::Reposition);
         assert_eq!(plan_open(Some(PortalMode::Window), true), OpenPlan::FocusWindow);
         assert_eq!(plan_open(Some(PortalMode::Window), false), OpenPlan::FocusWindow);
-    }
-
-    #[test]
-    fn login_error_keeps_the_prefix_the_frontend_matches() {
-        // `needsLogin` in app/src/lib/portalError.ts matches this prefix.
-        assert!(LOGIN_REQUIRED.starts_with("Вы не вошли в портал"));
-    }
-
-    #[test]
-    fn login_page_is_found_by_host_or_path() {
-        assert!(is_login_page("https://auth.services.adobe.com/en_US/index.html"));
-        assert!(is_login_page("https://ims-na1.adobelogin.com/ims/authorize"));
-        assert!(is_login_page("https://adobelogin.com/x"));
-        assert!(is_login_page("https://contributor.stock.adobe.com/en/signin"));
-        assert!(!is_login_page("https://contributor.stock.adobe.com/en/uploads?page=2"));
-        assert!(!is_login_page("https://stock.adobe.com/en/dashboard"));
-        assert!(!is_login_page("https://notadobelogin.com/"));
-        assert!(!is_login_page("about:blank"));
-        assert!(!is_login_page(""));
-        assert!(!is_login_page("http://127.0.0.1:8080/uploads.html"));
-    }
-
-    #[test]
-    fn uploads_url_is_the_real_uploads_page_only_for_the_real_portal() {
-        let real = uploads_url(&PORTAL_URL.parse().unwrap()).unwrap();
-        assert_eq!(real.as_str(), "https://contributor.stock.adobe.com/en/uploads");
-        let fake: tauri::Url = "http://127.0.0.1:8080/uploads.html".parse().unwrap();
-        assert_eq!(uploads_url(&fake).unwrap(), fake);
-    }
-
-    #[test]
-    fn only_another_portal_page_is_navigated_to_uploads() {
-        let target: tauri::Url = "https://contributor.stock.adobe.com/en/uploads".parse().unwrap();
-        assert!(needs_navigation("https://contributor.stock.adobe.com/en/dashboard", &target));
-        assert!(!needs_navigation("https://contributor.stock.adobe.com/en/uploads?page=2", &target));
-        assert!(!needs_navigation("https://auth.adobe.com/", &target));
-        assert!(!needs_navigation("about:blank", &target));
     }
 
     #[test]

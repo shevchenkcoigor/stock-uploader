@@ -1,18 +1,15 @@
 // The Upload page against the local SFTP server: progress bars, the per-file and select-all checkboxes, marking
 // files as submitted, the «Портал» column and the summary of a failed portal fill.
 import { $$, browser, expect } from '@wdio/globals'
-import { pictureNames, portalPort } from '../environment.ts'
-import { portalControl } from '../fake-portal.ts'
+import { pictureNames } from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
-  closePortalWindows,
   expectNoPageErrors,
   expectText,
   field,
   openPage,
   pointAtServer,
-  portalHandles,
   progressSeries,
   recordProgress,
   rowOf,
@@ -114,31 +111,6 @@ describe('the Upload page', () => {
     await expect(fictional()).toBeDisabled()
     await ai().click()
     await expect(fictional()).toBeEnabled()
-  })
-
-  it('shows a summary of the errors when the portal is not signed in, leaves the portal open, and marks no file', async () => {
-    // the fill opens the portal itself (in the test build as a window); the fake portal sends it to its sign-in page
-    await closePortalWindows()
-    const portal = portalControl(portalPort())
-    await portal.signedOut(true)
-    await visiblePage().$('[data-testid="fill-portal"]').click()
-    // let the portal window open first: reading the app window while it opens hangs the Linux driver (07 waits too)
-    await browser.waitUntil(async () => (await portalHandles()).length === 1, { timeout: 30_000 })
-    // every group gets the sign-in error: the two files are in two categories
-    await expectText('Ошибок: 2 группы')
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    await visiblePage().$('button=Показать').click()
-    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('не вошли в портал'))
-    await visiblePage().$('button=Скрыть').click()
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    // each file shows the failure in its portal cell and none is marked filled
-    for (const name of pictureNames) await expect(portalCell(name)).toHaveText(expect.stringContaining('не вошли в портал'))
-    await expectText('Заполнено 0 из 2')
-    // the portal stays open on its sign-in page for the user
-    expect((await portalHandles()).length).toBe(1)
-    await screenshot('upload-portal-error')
-    await closePortalWindows()
-    await portal.signedOut(false)
   })
 
   it('marks only the ticked files as submitted, one at a time', async () => {

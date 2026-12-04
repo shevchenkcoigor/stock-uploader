@@ -68,6 +68,14 @@ interface Stored {
 
 const pixel = Buffer.from(encode({ data: Buffer.from([200, 100, 50, 255]), width: 1, height: 1 }, 90).data)
 
+// Obeys `goto` of a spec: the window is sent to another page and back. Shared by the uploads page and the elsewhere page.
+const GOTO_SCRIPT = `
+setInterval(async () => {
+  const to = await (await fetch('/__control/pending-goto', { method: 'POST' })).json()
+  if (to) location.href = to
+}, 200)
+`
+
 const PAGE_SCRIPT = `
 const files = FILES
 const generation = GENERATION
@@ -210,6 +218,12 @@ setInterval(async () => {
 }, 300)
 `
 
+// A page that is not the uploads page (another path, or another port: another origin for the app). It tells the
+// spec it is shown, and only obeys `goto`.
+const ELSEWHERE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Somewhere else</title></head><body><p>Not the uploads page</p><script>
+fetch('/__control/elsewhere-ready', { method: 'POST' })
+${GOTO_SCRIPT}</script></body></html>`
+
 function page(shown: Stored[], generation: number, pageSize: number): string {
   const types = TYPES.map((text, index) => ({ text, value: String(index + 1) }))
   const categories = CATEGORIES.map((text, index) => ({ text, value: String(CATEGORY_BASE + index) }))
@@ -242,23 +256,14 @@ function page(shown: Stored[], generation: number, pageSize: number): string {
   <button type="button" data-t="submit-moderation-button">Submit files</button>
   <button type="button" data-t="delete-selected">Delete</button>
 </div>
-<script>${script}</script>
+<script>${script}${GOTO_SCRIPT}</script>
 </body></html>`
 }
 
-const SIGNIN_PAGE = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Fake sign-in</title></head>
-<body><h1>Sign in</h1>
-<script>
-const generation = GENERATION
-setInterval(async () => {
-  const now = await (await fetch('/__control/generation', { method: 'POST' })).json()
-  if (now !== generation) location.assign('/uploads')
-}, 300)
-</script></body></html>`
-
 export interface FakePortal {
   port: number
+  /** A second server on another port of 127.0.0.1: another origin, so the app treats its pages as another site. */
+  otherPort: number
   close(): Promise<void>
 }
 
@@ -275,8 +280,10 @@ export async function startFakePortal(): Promise<FakePortal> {
   let loads = 0
   let generation = 0
   let ready = 0
-  let signedIn = true
   let saved: Saved[] = []
+  let pendingGoto = ''
+  let elsewhereReady = 0
+  let otherPort = 0
 
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost')
@@ -292,19 +299,7 @@ export async function startFakePortal(): Promise<FakePortal> {
         response.statusCode = status
         response.end()
       }
-      if (url.pathname === '/signin' && request.method === 'GET') {
-        // the sign-in page: the app takes a path with «signin» for a login; a reset sends it on to the uploads page
-        response.setHeader('Content-Type', 'text/html; charset=utf-8')
-        response.end(SIGNIN_PAGE.replace('GENERATION', String(generation)))
-        return
-      }
       if (url.pathname === '/uploads' && request.method === 'GET') {
-        if (!signedIn) {
-          response.statusCode = 302
-          response.setHeader('Location', '/signin')
-          response.end()
-          return
-        }
         loads += 1
         const names = loads === 1 ? visible : [...visible, ...later]
         response.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -315,6 +310,11 @@ export async function startFakePortal(): Promise<FakePortal> {
             pageSize,
           ),
         )
+        return
+      }
+      if (url.pathname === '/somewhere-else' && request.method === 'GET') {
+        response.setHeader('Content-Type', 'text/html; charset=utf-8')
+        response.end(ELSEWHERE_PAGE)
         return
       }
       if (url.pathname.startsWith('/img/')) {
@@ -337,8 +337,9 @@ export async function startFakePortal(): Promise<FakePortal> {
               values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
             }))
             loads = 0
+            pendingGoto = ''
+            elsewhereReady = 0
             ready = 0
-            signedIn = true
             generation += 1
             saved = []
             for (const file of stored) file.values = { type: 'Photos', category: '', generativeAi: false, fictional: false }
@@ -351,8 +352,17 @@ export async function startFakePortal(): Promise<FakePortal> {
             saved.push({ names: files.map((file) => file.name).sort(), ...values })
             return json({})
           }
-          case '/__control/signin':
-            signedIn = !(JSON.parse(text) as { on: boolean }).on
+          case '/__control/goto': {
+            pendingGoto = (JSON.parse(text) as { to: string }).to
+            return json({})
+          }
+          case '/__control/pending-goto': {
+            const to = pendingGoto
+            pendingGoto = ''
+            return json(to)
+          }
+          case '/__control/elsewhere-ready':
+            elsewhereReady += 1
             return json({})
           case '/__control/ready':
             ready += 1
@@ -360,7 +370,7 @@ export async function startFakePortal(): Promise<FakePortal> {
           case '/__control/generation':
             return json(generation)
           case '/__control/saved':
-            return json({ saved, loads, ready })
+            return json({ saved, loads, ready, elsewhereReady, otherPort })
           default:
             return fail(404)
         }
@@ -369,17 +379,43 @@ export async function startFakePortal(): Promise<FakePortal> {
       }
     })
   })
-  await new Promise<void>((done, fail) => {
-    server.once('error', fail)
-    server.listen(0, '127.0.0.1', done)
+  // the elsewhere page of another origin: it shows the page, counts that it is shown and hands out `goto`
+  const other: Server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname
+    if (path === '/somewhere-else' && request.method === 'GET') {
+      response.setHeader('Content-Type', 'text/html; charset=utf-8')
+      response.end(ELSEWHERE_PAGE)
+    } else if (path === '/__control/elsewhere-ready' && request.method === 'POST') {
+      elsewhereReady += 1
+      response.end('{}')
+    } else if (path === '/__control/pending-goto' && request.method === 'POST') {
+      const to = pendingGoto
+      pendingGoto = ''
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify(to))
+    } else {
+      response.statusCode = 404
+      response.end()
+    }
   })
+  const listen = (target: Server) =>
+    new Promise<number>((done, fail) => {
+      target.once('error', fail)
+      target.listen(0, '127.0.0.1', () => done((target.address() as AddressInfo).port))
+    })
+  const port = await listen(server)
+  otherPort = await listen(other)
+  const closeServer = (target: Server) =>
+    new Promise<void>((done) => {
+      target.close(() => done())
+      target.closeAllConnections()
+    })
   return {
-    port: (server.address() as AddressInfo).port,
-    close: () =>
-      new Promise<void>((done) => {
-        server.close(() => done())
-        server.closeAllConnections()
-      }),
+    port,
+    otherPort,
+    close: async () => {
+      await Promise.all([closeServer(server), closeServer(other)])
+    },
   }
 }
 
@@ -397,8 +433,8 @@ export function portalControl(port: number) {
      */
     reset: async (visible: string[], later: string[] = [], paging?: { pageSize: number; fillers: number }) =>
       void (await call('reset', { visible, later, ...paging })),
-    /** While `on`, the uploads page redirects to a sign-in page (as the real portal does for a signed-out user); a reset ends it. */
-    signedOut: async (on: boolean) => void (await call('signin', { on })),
-    state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number },
+    /** The portal window (on the uploads page or the elsewhere page) navigates to `to` within a fraction of a second. */
+    goto: async (to: string) => void (await call('goto', { to })),
+    state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number; elsewhereReady: number; otherPort: number },
   }
 }

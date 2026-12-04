@@ -693,10 +693,10 @@ describe('Upload page with files already on SFTP', () => {
       await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_close'))
     })
 
-    test('a fill that finds the portal signed out leaves the panel open', async () => {
+    test('a fill that ends with the portal window on another site leaves the panel open', async () => {
       embedBackend('embedded')
       const base = invoke.getMockImplementation()
-      const error = 'Вы не вошли в портал Adobe Stock. Войдите в панели портала и запустите заполнение снова'
+      const error = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
       invoke.mockImplementation((command: string, args?: unknown) =>
         command === 'portal_fill_uploaded'
           ? Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'error', error }])
