@@ -29,6 +29,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(feature = "e2e")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    // Window tests on a developer's Mac must not take the focus or show a Dock icon.
+    #[cfg(all(feature = "e2e", target_os = "macos"))]
+    let builder = builder.setup(|app| {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        Ok(())
+    });
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

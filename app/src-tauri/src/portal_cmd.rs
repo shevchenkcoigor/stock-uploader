@@ -103,11 +103,17 @@ fn check_error(error: impl std::fmt::Display) -> AppError {
 /// Opens the separate portal window (the fallback), or focuses it when already open.
 fn open_window(app: &AppHandle) -> AppResult<()> {
     if let Some(window) = app.get_webview_window(PORTAL_LABEL) {
+        // Window tests must not take the focus from the developer.
+        if cfg!(feature = "e2e") {
+            return Ok(());
+        }
         return window.set_focus().map_err(check_error);
     }
     WebviewWindowBuilder::new(app, PORTAL_LABEL, WebviewUrl::External(portal_url()?))
         .title(PORTAL_TITLE)
         .inner_size(PORTAL_WIDTH, PORTAL_HEIGHT)
+        // Window tests must not take the focus from the developer.
+        .focused(!cfg!(feature = "e2e"))
         .build()
         .map(|_| ())
         .map_err(check_error)
