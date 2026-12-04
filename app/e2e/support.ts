@@ -94,6 +94,15 @@ export function storedFiles() {
   )
 }
 
+/** Column names of the `files` table, read past the window. */
+export const fileColumns = () =>
+  withDatabase(true, (db) => db.prepare("SELECT name FROM pragma_table_info('files')").all().map((row) => String(row.name)))
+
+/** Makes the file an old database: drops the columns that were added to `files` after the first release. */
+export function dropAddedColumns(columns: string[]): void {
+  withDatabase(false, (db) => columns.forEach((column) => db.exec(`ALTER TABLE files DROP COLUMN ${column}`)))
+}
+
 export const statuses = () => storedFiles().map((file) => file.status)
 
 /** Puts the files a portal fill marked `filled` back to `uploaded`, so the next fill takes them again. */
@@ -143,7 +152,7 @@ type WatchedWindow = Window & {
  * - opening and revealing a file and copying a path are recorded and answered with success, so that no
  *   viewer or file manager starts and no real clipboard is touched.
  */
-async function installHooks() {
+export async function installHooks() {
   await browser.execute(() => {
     const watched = window as WatchedWindow
     if (watched.e2eErrors) return

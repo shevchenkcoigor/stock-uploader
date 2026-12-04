@@ -116,27 +116,42 @@ pub fn open_db(path: &Path) -> AppResult<Connection> {
     Ok(conn)
 }
 
-/// Upgrades databases created before a column existed.
-fn add_missing_columns(conn: &Connection) -> AppResult<()> {
+/// Columns added to `files` after the first release, with their definitions.
+const ADDED_COLUMNS: [(&str, &str); 8] = [
+    ("mtime_ns", "INTEGER NOT NULL DEFAULT 0"),
+    ("root", "TEXT NOT NULL DEFAULT ''"),
+    ("people_visible", "INTEGER NOT NULL DEFAULT 0"),
+    ("content_type", "TEXT NOT NULL DEFAULT ''"),
+    // the portal's AI ticks, per file; fictional only counts while generative_ai is on
+    ("generative_ai", "INTEGER NOT NULL DEFAULT 1"),
+    ("fictional", "INTEGER NOT NULL DEFAULT 1"),
+    // the prepared copy that is uploaded, and a fingerprint of the metadata embedded in it
+    ("export_path", "TEXT NOT NULL DEFAULT ''"),
+    ("embedded_hash", "TEXT NOT NULL DEFAULT ''"),
+];
+
+fn files_columns(conn: &Connection) -> AppResult<Vec<String>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('files')")?;
-    let columns: Vec<String> = stmt.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-    let additions = [
-        ("mtime_ns", "INTEGER NOT NULL DEFAULT 0"),
-        ("root", "TEXT NOT NULL DEFAULT ''"),
-        ("people_visible", "INTEGER NOT NULL DEFAULT 0"),
-        ("content_type", "TEXT NOT NULL DEFAULT ''"),
-        // the portal's AI ticks, per file; fictional only counts while generative_ai is on
-        ("generative_ai", "INTEGER NOT NULL DEFAULT 1"),
-        ("fictional", "INTEGER NOT NULL DEFAULT 1"),
-        // the prepared copy that is uploaded, and a fingerprint of the metadata embedded in it
-        ("export_path", "TEXT NOT NULL DEFAULT ''"),
-        ("embedded_hash", "TEXT NOT NULL DEFAULT ''"),
-    ];
-    for (name, ddl) in additions {
+    Ok(stmt.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+}
+
+/// True when `files` exists but lacks a column that `add_missing_columns` would add.
+pub fn needs_upgrade(conn: &Connection) -> AppResult<bool> {
+    let columns = files_columns(conn)?;
+    Ok(!columns.is_empty() && ADDED_COLUMNS.iter().any(|(name, _)| !columns.iter().any(|column| column == name)))
+}
+
+/// Upgrades databases created before a column existed. Safe to run from several threads or processes.
+fn add_missing_columns(conn: &Connection) -> AppResult<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // read inside the write lock, so a concurrent upgrade is seen
+    let columns = files_columns(&tx)?;
+    for (name, ddl) in ADDED_COLUMNS {
         if !columns.iter().any(|column| column == name) {
-            conn.execute(&format!("ALTER TABLE files ADD COLUMN {name} {ddl}"), [])?;
+            tx.execute(&format!("ALTER TABLE files ADD COLUMN {name} {ddl}"), [])?;
         }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -823,4 +838,23 @@ pub fn mark_all_submitted(conn: &Connection) -> AppResult<usize> {
         "UPDATE files SET status = ?, updated_at = ? WHERE status IN (?, ?)",
         params![SUBMITTED, now(), UPLOADED, FILLED],
     )?)
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn every_files_column_is_original_or_upgraded() {
+        const ORIGINAL: [&str; 10] =
+            ["id", "path", "filename", "sha256", "size", "title", "keywords", "category", "status", "error"];
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for column in files_columns(&conn).unwrap() {
+            let known = ORIGINAL.contains(&column.as_str())
+                || column == "updated_at"
+                || ADDED_COLUMNS.iter().any(|(name, _)| *name == column);
+            assert!(known, "`{column}` is in SCHEMA but neither original nor in ADDED_COLUMNS");
+        }
+    }
 }
