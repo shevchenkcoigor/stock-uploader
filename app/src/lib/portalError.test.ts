@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { FILES_MISSING_TEXT } from '../portal/select'
-import { collapseIssues, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from './portalError'
+import { collapseIssues, dedupeLogin, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from './portalError'
 
 describe('portalReason', () => {
   test('the not-found prefix is the one the portal script writes', () => {
@@ -75,5 +75,27 @@ describe('needsLogin', () => {
     const login = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
     expect(needsLogin([issue('нет файлов'), issue(login)])).toBe(true)
     expect(needsLogin([issue('нет файлов')])).toBe(false)
+  })
+})
+
+describe('dedupeLogin', () => {
+  const login = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe'
+  const issue = (category: string, error: string): FillIssue => ({ category, contentType: 'photo', error })
+  test('reports the sign-in once, without a group', () => {
+    const out = dedupeLogin([issue('A', login), issue('B', login)])
+    expect(out).toEqual([{ category: '', contentType: 'photo', error: login, runWide: true }])
+    expect(issuesSummary(out)).toBe('Ошибка')
+  })
+  test('collapses only the sign-in issues and keeps the others', () => {
+    const out = dedupeLogin([issue('A', login), issue('B', 'нет файлов'), issue('C', login), issue('D', 'отменено')])
+    expect(out.map((x) => [x.category, x.runWide])).toEqual([['', true], ['B', undefined], ['D', undefined]])
+    expect(issuesSummary(out)).toBe('Ошибок: 1 группа · не завершено: 1 группа')
+  })
+  test('an uncategorised group is still a group', () => {
+    expect(issuesSummary([issue('', 'нет файлов')])).toBe('Ошибок: 1 группа')
+  })
+  test('keeps the issues when there is no sign-in', () => {
+    const issues = [issue('A', 'нет файлов'), issue('B', 'отменено')]
+    expect(dedupeLogin(issues)).toEqual(issues)
   })
 })

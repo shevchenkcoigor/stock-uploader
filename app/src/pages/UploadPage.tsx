@@ -17,7 +17,7 @@ import { formatSize } from '../lib/describe'
 import { DATA_CHANGED_EVENT } from '../lib/events'
 import { withHostKeyConsent, type Attempt } from '../lib/hostKey'
 import { MIN_TABLE_HEIGHT, clampPanelHeight, defaultPanelHeight } from '../lib/portalBounds'
-import { collapseIssues, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from '../lib/portalError'
+import { collapseIssues, dedupeLogin, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from '../lib/portalError'
 import {
   STATE_VIEWS,
   fractionOf,
@@ -329,11 +329,11 @@ export function UploadPage({ active }: PageProps) {
       setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
       const issues = groups.filter((group) => group.status === 'error').map(({ category, contentType, error }) => ({ category, contentType, error }))
       signIn = needsLogin(issues)
-      setFillErrors(issues)
+      setFillErrors(dedupeLogin(issues))
       setFillEmpty(groups.length === 0)
     } catch (reason) {
       const hint = panelFailed.current ? ' (панель портала не открылась)' : ''
-      setFillErrors([{ category: '', contentType: 'photo', error: `${String(reason)}${hint}` }])
+      setFillErrors([{ category: '', contentType: 'photo', error: `${String(reason)}${hint}`, runWide: true }])
     } finally {
       if (openedHere && !signIn && portalShownNow.current) setPortalClosing(true)
       setFilling(false)

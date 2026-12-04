@@ -239,7 +239,8 @@ describe('Upload page', () => {
     renderPage()
     await screen.findByText('a.jpg')
     await user.click(button('Загрузить'))
-    expect(await screen.findByText('Ошибок: 1 группа')).toBeTruthy()
+    // a failure of the whole call has no group: one error, not «1 группа»
+    expect(await screen.findByText('Ошибка')).toBeTruthy()
   })
 
   test('fills the uploaded files by their own categories and marks the files per group', async () => {
@@ -730,14 +731,19 @@ describe('Upload page with files already on SFTP', () => {
       const error = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
       invoke.mockImplementation((command: string, args?: unknown) =>
         command === 'portal_fill_uploaded'
-          ? Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'error', error }])
+          ? Promise.resolve([
+              { category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'error', error },
+              { category: 'Animals', contentType: 'photo', files: ['b.jpg'], status: 'error', error },
+            ])
           : base?.(command, args),
       )
       const user = userEvent.setup()
       renderPage()
       await screen.findByText('a.jpg')
       await user.click(button('Загрузить'))
-      await screen.findByText(/Ошибок: 1 группа/)
+      // one error for the whole run, not one per group
+      expect(await screen.findByText('Ошибка')).toBeTruthy()
+      expect(screen.queryByText(/Ошибок:/)).toBeNull()
       await new Promise((resolve) => setTimeout(resolve, 30))
       expect(embedCalls()).not.toContain('portal_embed_close')
       expect(screen.getByText('Contributor Portal')).toBeTruthy()
