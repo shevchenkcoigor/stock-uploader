@@ -32,7 +32,8 @@ pub fn export_dir() -> PathBuf {
 }
 
 /// Opens the database read-only; `None` when it does not exist yet (an empty app).
-/// If `files` lacks a column added later, it is added first (after a backup). Only those columns are guaranteed.
+/// If the schema is behind the app's, it is migrated first (after a backup); a database written by a newer app
+/// is refused with an error.
 pub fn open_read_only() -> AppResult<Option<Connection>> {
     open_read_only_at(&db_path())
 }
@@ -65,7 +66,7 @@ fn open_read_only_at(path: &Path) -> AppResult<Option<Connection>> {
     Ok(Some(open_flags(path)?))
 }
 
-/// Backs up and upgrades; refuses before any backup when the file cannot be written.
+/// Backs up and migrates; refuses before any backup when the file cannot be written.
 fn upgrade(path: &Path) -> AppResult<()> {
     std::fs::OpenOptions::new().write(true).open(path)?;
     backup::protected(path, || state::open_db(path).map(drop))
@@ -178,5 +179,55 @@ mod tests {
         let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0)).unwrap();
         assert_eq!(tables, 1);
         assert!(backup::list_backups(&backup::backup_dir_for(&path), "x").is_empty());
+    }
+
+    fn version_of(path: &Path) -> i64 {
+        Connection::open(path).unwrap().query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_newer_database_is_refused_without_a_backup_or_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        old_db(&path);
+        Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
+
+        let error = open_read_only_at(&path).unwrap_err().to_string();
+
+        assert!(error.contains("более новой версией"), "{error}");
+        assert!(backup::list_backups(&backup::backup_dir_for(&path), "state").is_empty());
+        assert_eq!(version_of(&path), 99);
+        let columns = state::needs_upgrade(&Connection::open(&path).unwrap());
+        assert!(columns.is_err());
+    }
+
+    #[test]
+    fn a_version_zero_database_with_every_column_is_stamped_after_one_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        drop(state::open_db(&path).unwrap());
+        Connection::open(&path).unwrap().pragma_update(None, "user_version", 0).unwrap();
+
+        drop(open_read_only_at(&path).unwrap().unwrap());
+
+        assert_eq!(version_of(&path), 1);
+        assert_eq!(backup::list_backups(&backup::backup_dir_for(&path), "state").len(), 2, "before and after");
+    }
+
+    #[test]
+    fn a_read_only_version_zero_file_is_read_as_is_without_repeated_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        drop(state::open_db(&path).unwrap());
+        Connection::open(&path).unwrap().pragma_update(None, "user_version", 0).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        for _ in 0..3 {
+            let conn = open_read_only_at(&path).unwrap().unwrap();
+            conn.query_row("SELECT count(*) FROM files", [], |row| row.get::<_, i64>(0)).unwrap();
+        }
+        assert!(backup::list_backups(&backup::backup_dir_for(&path), "state").is_empty());
+        assert_eq!(version_of(&path), 0);
     }
 }

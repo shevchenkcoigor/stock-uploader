@@ -109,11 +109,60 @@ pub fn now() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
 }
 
+/// Opens the database and brings its schema to `LATEST_VERSION`; refuses one written by a newer app.
 pub fn open_db(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
-    conn.execute_batch(SCHEMA)?;
-    add_missing_columns(&conn)?;
+    migrate(&conn, &MIGRATIONS)?;
     Ok(conn)
+}
+
+/// One schema step; it runs inside a transaction that also moves `PRAGMA user_version`.
+type Migration = fn(&Connection) -> AppResult<()>;
+
+/// Numbered schema steps: `MIGRATIONS[n]` takes the database from version `n` to `n + 1`. Append only; never
+/// edit or reorder a released step. `SCHEMA` is the frozen shape of version 1 (do not change it for later
+/// versions: add a step instead). Databases of 0.1.x and 0.2.x carry version 0 and are the input of step 1.
+const MIGRATIONS: [Migration; 1] = [initial_schema];
+
+const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// Version 1: creates the tables of a new database and adds the columns an older database lacks.
+fn initial_schema(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(SCHEMA)?;
+    add_missing_columns(conn)
+}
+
+fn user_version(conn: &Connection) -> AppResult<i64> {
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
+fn too_new(found: i64) -> AppError {
+    if found < 0 {
+        return AppError::StateDb(format!(
+            "в базе данных записана неверная версия схемы ({found}); файл повреждён или создан не этим приложением"
+        ));
+    }
+    AppError::StateDb(format!(
+        "база данных создана более новой версией приложения (схема {found}, эта версия знает схему \
+         {LATEST_VERSION}); обновите приложение или выберите другой файл базы"
+    ))
+}
+
+/// Applies the steps after the database's version, each in its own write transaction, so a concurrent
+/// process waits and then sees the finished step. Safe to run from several threads or processes.
+fn migrate(conn: &Connection, steps: &[Migration]) -> AppResult<()> {
+    loop {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        // read inside the write lock, so a concurrent migration is seen
+        let found = user_version(&tx)?;
+        let Ok(index) = usize::try_from(found) else { return Err(too_new(found)) };
+        let Some(step) = steps.get(index) else {
+            return if index == steps.len() { Ok(()) } else { Err(too_new(found)) };
+        };
+        step(&tx)?;
+        tx.pragma_update(None, "user_version", found + 1)?;
+        tx.commit()?;
+    }
 }
 
 /// Columns added to `files` after the first release, with their definitions.
@@ -135,23 +184,24 @@ fn files_columns(conn: &Connection) -> AppResult<Vec<String>> {
     Ok(stmt.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
 }
 
-/// True when `files` exists but lacks a column that `add_missing_columns` would add.
+/// True when the schema is behind `LATEST_VERSION`. A file without `files` and without a version is not ours
+/// and is left alone. Errors when the database is newer than this app.
 pub fn needs_upgrade(conn: &Connection) -> AppResult<bool> {
-    let columns = files_columns(conn)?;
-    Ok(!columns.is_empty() && ADDED_COLUMNS.iter().any(|(name, _)| !columns.iter().any(|column| column == name)))
+    let found = user_version(conn)?;
+    if !(0..=LATEST_VERSION).contains(&found) {
+        return Err(too_new(found));
+    }
+    Ok(found < LATEST_VERSION && (found > 0 || !files_columns(conn)?.is_empty()))
 }
 
-/// Upgrades databases created before a column existed. Safe to run from several threads or processes.
+/// Adds the columns of `ADDED_COLUMNS` that `files` lacks (databases created before they existed).
 fn add_missing_columns(conn: &Connection) -> AppResult<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    // read inside the write lock, so a concurrent upgrade is seen
-    let columns = files_columns(&tx)?;
+    let columns = files_columns(conn)?;
     for (name, ddl) in ADDED_COLUMNS {
         if !columns.iter().any(|column| column == name) {
-            tx.execute(&format!("ALTER TABLE files ADD COLUMN {name} {ddl}"), [])?;
+            conn.execute(&format!("ALTER TABLE files ADD COLUMN {name} {ddl}"), [])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -856,5 +906,148 @@ mod schema_tests {
                 || ADDED_COLUMNS.iter().any(|(name, _)| *name == column);
             assert!(known, "`{column}` is in SCHEMA but neither original nor in ADDED_COLUMNS");
         }
+    }
+
+    fn old_files_table(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, filename TEXT NOT NULL,
+                sha256 TEXT NOT NULL, size INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '',
+                keywords TEXT NOT NULL DEFAULT '[]', category TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL);
+             INSERT INTO files (path, filename, sha256, size, status, updated_at)
+                VALUES ('/a.jpg', 'a.jpg', 'h', 1, 'pending', 't');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_fresh_database_is_created_at_the_latest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_db(&dir.path().join("s.db")).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), LATEST_VERSION);
+        assert!(!needs_upgrade(&conn).unwrap());
+        let columns = files_columns(&conn).unwrap();
+        assert!(ADDED_COLUMNS.iter().all(|(name, _)| columns.iter().any(|column| column == name)));
+    }
+
+    #[test]
+    fn an_old_database_keeps_its_rows_and_gets_the_latest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        old_files_table(&Connection::open(&path).unwrap());
+        assert!(needs_upgrade(&Connection::open(&path).unwrap()).unwrap());
+
+        let conn = open_db(&path).unwrap();
+
+        assert_eq!(user_version(&conn).unwrap(), LATEST_VERSION);
+        let (filename, ai): (String, i64) = conn
+            .query_row("SELECT filename, generative_ai FROM files", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!((filename.as_str(), ai), ("a.jpg", 1));
+    }
+
+    #[test]
+    fn opening_twice_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        old_files_table(&Connection::open(&path).unwrap());
+        drop(open_db(&path).unwrap());
+        let conn = open_db(&path).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), LATEST_VERSION);
+        let rows: i64 = conn.query_row("SELECT count(*) FROM files", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn a_newer_database_is_refused_and_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.pragma_update(None, "user_version", LATEST_VERSION + 1).unwrap();
+
+        let error = open_db(&path).unwrap_err().to_string();
+        assert!(error.contains("более новой версией"), "{error}");
+        assert!(needs_upgrade(&raw).is_err());
+        assert_eq!(user_version(&raw).unwrap(), LATEST_VERSION + 1);
+        assert!(files_columns(&raw).unwrap().is_empty(), "nothing was created");
+    }
+
+    fn add_note(conn: &Connection) -> AppResult<()> {
+        conn.execute_batch("ALTER TABLE files ADD COLUMN note TEXT NOT NULL DEFAULT 'n';")?;
+        Ok(())
+    }
+
+    fn index_note(conn: &Connection) -> AppResult<()> {
+        conn.execute_batch("CREATE INDEX files_note ON files(note);")?;
+        Ok(())
+    }
+
+    fn failing(conn: &Connection) -> AppResult<()> {
+        conn.execute_batch("CREATE TABLE half_done (x INTEGER);")?;
+        Err(AppError::Invalid("boom".into()))
+    }
+
+    #[test]
+    fn migrations_run_in_order_from_the_stored_version() {
+        let chain: [Migration; 3] = [initial_schema, add_note, index_note];
+        let conn = Connection::open_in_memory().unwrap();
+        old_files_table(&conn);
+
+        migrate(&conn, &chain[..1]).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), 1);
+        assert!(!files_columns(&conn).unwrap().contains(&"note".to_string()));
+
+        migrate(&conn, &chain).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), 3);
+        let note: String = conn.query_row("SELECT note FROM files", [], |row| row.get(0)).unwrap();
+        assert_eq!(note, "n");
+        let indexes: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'files_note'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(indexes, 1);
+
+        migrate(&conn, &chain).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), 3, "a second run applies nothing");
+    }
+
+    #[test]
+    fn a_failing_step_rolls_back_and_keeps_earlier_steps() {
+        let chain: [Migration; 3] = [initial_schema, add_note, failing];
+        let conn = Connection::open_in_memory().unwrap();
+
+        assert!(migrate(&conn, &chain).is_err());
+
+        assert_eq!(user_version(&conn).unwrap(), 2);
+        let half: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'half_done'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(half, 0);
+    }
+
+    #[test]
+    fn parallel_migrations_apply_each_step_once() {
+        // a plain ADD COLUMN fails if two threads both run it, so a missing lock shows up as an error
+        let chain: [Migration; 2] = [initial_schema, add_note];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        old_files_table(&Connection::open(&path).unwrap());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let conn = Connection::open(&path).unwrap();
+                    conn.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+                    migrate(&conn, &chain).unwrap();
+                });
+            }
+        });
+        assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_negative_version_is_reported_as_corrupt_not_newer() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", -1).unwrap();
+        let error = migrate(&conn, &MIGRATIONS).unwrap_err().to_string();
+        assert!(error.contains("неверная версия"), "{error}");
     }
 }
