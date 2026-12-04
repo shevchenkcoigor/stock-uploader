@@ -14,4 +14,4 @@ runs:
         EXTRA_PACKAGES: ${{ inputs.extra-packages }}
       run: |
         sudo apt-get update
-        sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev $EXTRA_PACKAGES
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev $EXTRA_PACKAGES

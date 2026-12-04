@@ -57,7 +57,9 @@ keyring = { version = "3", features = ["apple-native"] }
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["linux-native"] }
+# Secret Service (GNOME Keyring, KWallet): survives a reboot, unlike the kernel keyutils store (linux-native).
+# keyring 3 has no default features, so no other store is picked on Linux.
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 # The debug builds (dev, tests, window tests) shrink pictures several times slower without this.
 [profile.dev.package.image]
