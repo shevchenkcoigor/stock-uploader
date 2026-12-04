@@ -10,6 +10,7 @@ import {
   EDITABLE_STATUSES,
   PICKABLE_STATUSES,
   parseKeywords,
+  saveArgs,
   resolutionText,
   sortRows,
 } from './describe'
@@ -139,5 +140,22 @@ describe('status lists', () => {
   test('filled can be filtered by but not picked by hand', () => {
     expect(EDITABLE_STATUSES).toContain('filled')
     expect(PICKABLE_STATUSES).not.toContain('filled')
+  })
+})
+
+describe('saveArgs', () => {
+  const stored: FileRow = {
+    filename: 'a.jpg', path: '/r/a.jpg', size: 1, title: 'Stored', keywords: ['k'], category: '3',
+    contentType: 'photo', generativeAi: true, fictional: true, status: 'review', error: null, updatedAt: '',
+  }
+
+  test('an edit of one field keeps the rest from the stored row', () => {
+    expect(saveArgs(stored, { category: '5' })).toEqual({ title: 'Stored', keywords: ['k'], category: '5', contentType: null, ticks: {} })
+  })
+
+  test('a title is trimmed, ticks and type are passed on', () => {
+    expect(saveArgs(stored, { title: ' New ', contentType: 'illustration', ticks: { fictional: false } })).toEqual({
+      title: 'New', keywords: ['k'], category: '3', contentType: 'illustration', ticks: { fictional: false },
+    })
   })
 })

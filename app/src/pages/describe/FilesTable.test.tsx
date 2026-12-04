@@ -88,13 +88,13 @@ describe('FilesTable row', () => {
     expect(document.activeElement).toBe(input)
     await userEvent.clear(input)
     await userEvent.type(input, 'Новый{Enter}')
-    expect(handlers.onSave).toHaveBeenCalledWith('a.jpg', 'Новый', ['k'], '')
+    expect(handlers.onSave).toHaveBeenCalledWith('a.jpg', { title: 'Новый' })
   })
 
   test('changing a select still saves', async () => {
     const handlers = table()
     await userEvent.selectOptions(screen.getByLabelText('Тип файла'), 'illustration')
-    expect(handlers.onSave).toHaveBeenCalledWith('a.jpg', 'Заголовок', ['k'], '', 'illustration')
+    expect(handlers.onSave).toHaveBeenCalledWith('a.jpg', { contentType: 'illustration' })
     expect(handlers.onSelect).toHaveBeenCalled()
   })
 

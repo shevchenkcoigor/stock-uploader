@@ -5,7 +5,7 @@ import { Thumb } from '../../components/Thumb'
 import type { ContentType, FileRow } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
-import { formatSize, parseKeywords, resolutionText, type Dimensions, type SortField } from '../../lib/describe'
+import { formatSize, parseKeywords, resolutionText, type Dimensions, type RowEdit, type SortField } from '../../lib/describe'
 import type { Modifiers } from './useDescribe'
 
 const NAME_COLUMN_BASE = 130 // room for the checkbox and a file name; the picture comes on top of it
@@ -61,7 +61,7 @@ interface Props {
   onSelect: (filename: string, modifiers: Modifiers) => void
   onToggleMark: (filename: string) => void
   onToggleAll: () => void
-  onSave: (filename: string, title: string, keywords: string[], category: string, contentType?: ContentType) => void
+  onSave: (filename: string, edit: RowEdit) => void
   onStatus: (filename: string, status: string) => void
   onOpen: (path: string) => void
   onError: (reason: string) => void
@@ -139,7 +139,7 @@ export function FilesTable(props: Props) {
                   value={row.title}
                   placeholder="Нет заголовка"
                   twoLines={twoLines}
-                  onCommit={(title) => props.onSave(row.filename, title.trim(), row.keywords, row.category)}
+                  onCommit={(title) => props.onSave(row.filename, { title: title.trim() })}
                 />
               </td>
               <td className="px-1" {...CELL}>
@@ -147,14 +147,14 @@ export function FilesTable(props: Props) {
                   value={row.keywords.join(', ')}
                   placeholder="Нет ключевых слов"
                   twoLines={twoLines}
-                  onCommit={(text) => props.onSave(row.filename, row.title, parseKeywords(text), row.category)}
+                  onCommit={(text) => props.onSave(row.filename, { keywords: parseKeywords(text) })}
                 />
               </td>
               <td className="px-1" {...CELL}>
                 <select
                   value={row.category}
                   aria-label="Категория"
-                  onChange={(event) => props.onSave(row.filename, row.title, row.keywords, event.target.value)}
+                  onChange={(event) => props.onSave(row.filename, { category: event.target.value })}
                   className={`h-8 w-full rounded border border-transparent bg-transparent px-1 text-sm outline-none hover:border-line-strong focus-visible:ring-2 focus-visible:ring-accent ${
                     row.category ? '' : 'italic text-ink-muted'
                   }`}
@@ -171,7 +171,7 @@ export function FilesTable(props: Props) {
                 <select
                   value={row.contentType}
                   aria-label="Тип файла"
-                  onChange={(event) => props.onSave(row.filename, row.title, row.keywords, row.category, event.target.value as ContentType)}
+                  onChange={(event) => props.onSave(row.filename, { contentType: event.target.value as ContentType })}
                   className="h-8 w-full rounded border border-transparent bg-transparent px-1 text-sm outline-none hover:border-line-strong focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {CONTENT_TYPE_OPTIONS.map(({ value, name }) => (
