@@ -31,18 +31,21 @@ jobs:
             app/package-lock.json
             app/e2e/package-lock.json
       - run: rustup toolchain install # as in rust-toolchain.toml
+      # The debug build with the `e2e` feature has its own cache; only main saves it.
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
+          shared-key: e2e-debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tauri system libraries, virtual display and recorder
         if: runner.os == 'Linux'
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev xvfb ffmpeg
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
         working-directory: app
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run typecheck
       - name: Build the app with the WebDriver server
         run: npm run build:app
