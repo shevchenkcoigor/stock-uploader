@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { FILES_MISSING_TEXT } from '../portal/select'
-import { collapseIssues, hasRealErrors, issuesSummary, portalReason } from './portalError'
+import { collapseIssues, hasRealErrors, issuesSummary, needsLogin, portalReason, type FillIssue } from './portalError'
 
 describe('portalReason', () => {
   test('the not-found prefix is the one the portal script writes', () => {
@@ -66,5 +66,14 @@ describe('issues', () => {
     expect(issuesSummary([issue('A', 'отменено')])).toBe('Не завершено: 1 группа')
     expect(hasRealErrors([issue('A', 'отменено')])).toBe(false)
     expect(hasRealErrors(issues)).toBe(true)
+  })
+})
+
+describe('needsLogin', () => {
+  const issue = (error: string): FillIssue => ({ category: 'Animals', contentType: 'photo', error })
+  test('is true for the sign-in error and false for others', () => {
+    const login = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
+    expect(needsLogin([issue('нет файлов'), issue(login)])).toBe(true)
+    expect(needsLogin([issue('нет файлов')])).toBe(false)
   })
 })

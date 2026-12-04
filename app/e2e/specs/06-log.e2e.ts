@@ -1,9 +1,12 @@
 // The log page shows what the commands wrote to the `events` table: scan, caption, approve, prepare, upload,
 // submitted. The run is the whole pipeline on two files, done once for the file.
 import { $$, browser, expect } from '@wdio/globals'
+import { pictureNames, portalPort } from '../environment.ts'
+import { portalControl } from '../fake-portal.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
+  closePortalWindows,
   choose,
   expectNoPageErrors,
   expectText,
@@ -12,6 +15,7 @@ import {
   pointAtServer,
   scanCaptionApprove,
   startFile,
+  statuses,
   visiblePage,
 } from '../support.ts'
 
@@ -33,9 +37,13 @@ describe('the log', () => {
     await startFile()
     await scanCaptionApprove()
     pointAtServer(server)
+    // the fake portal lists both files, so the fill that follows the upload ends by itself
+    await portalControl(portalPort()).reset([...pictureNames])
     await openPage('3. Загрузка')
     await button('Загрузить').click()
     await expectText('Загружено: 2 из 2, ошибок: 0')
+    await browser.waitUntil(() => statuses().every((status) => status === 'filled'), { timeout: 60_000 })
+    await closePortalWindows()
     await visiblePage().$('input[aria-label="Выбрать все файлы"]').click()
     await button('Отметить выбранные отправленными (2)').click()
     await expectText('Отмечено отправленными: 2')

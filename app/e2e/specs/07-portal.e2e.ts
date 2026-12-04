@@ -1,8 +1,9 @@
 // Portal fill against the fake uploads page (`fake-portal.ts`), which the test build opens instead of Adobe's
 // through STOCK_E2E_PORTAL_URL: file type and category per group, files the portal does not list, a group that
 // has no file there yet and is tried again after a reload, files on the later pages of the paginated list, Save
-// work, and the «Портал» column. The fill starts by itself after an upload, for the files that upload sent;
-// a case that needs another fill puts the files back to `pending` and uploads again.
+// work, and the «Портал» column. The fill starts by itself after an upload, for the files on SFTP that are not filled
+// yet, and with no portal open it opens one itself; a case that needs another fill puts the files back to `pending`
+// (or `uploaded`) and presses «Загрузить» again.
 //
 // The test build always answers the embedded portal with the fallback: `portal_embed_open` returns "window" and the
 // portal opens as a separate window, as before the panel existed. The window tests cannot drive a window that has
@@ -15,12 +16,14 @@ import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
   choose,
+  closePortalWindows,
   expectNoPageErrors,
   expectNoText,
   field,
   expectText,
   openPage,
   pointAtServer,
+  portalHandles,
   rowOf,
   scanCaptionApprove,
   screenshot,
@@ -80,6 +83,28 @@ describe('the portal fill', () => {
   })
   afterEach(expectNoPageErrors)
 
+  it('fills with the portal closed: the fill opens the portal itself and the file becomes «Заполнен»', async () => {
+    await closePortalWindows() // an earlier spec may have left one
+    await portal.reset([FIRST])
+    expect(await portalHandles()).toHaveLength(0)
+    await button('Загрузить').click()
+    // the portal opened for the fill (in the test build it is a window, which the app does not close itself)
+    await browser.waitUntil(async () => (await portal.state()).ready >= 1, { timeout: 30_000 })
+    await browser.waitUntil(counterIs('Заполнено 1 из 2'), { timeout: 60_000 })
+    await browser.waitUntil(() => statuses().join() === 'filled,uploaded')
+    await expect(rowOf(FIRST)).toHaveText(expect.stringContaining('Заполнен'))
+    expect(await portalHandles()).toHaveLength(1)
+    const { saved } = await portal.state()
+    expect(saved).toEqual([
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+    ])
+    // back to the uploaded state for the cases below
+    unfillFiles()
+    await openPage('2. Описание')
+    await openPage('3. Загрузка')
+    expect(statuses()).toEqual(['uploaded', 'uploaded'])
+  })
+
   it('opens the portal window on the fake page and leaves no panel under the table', async () => {
     await portal.reset([FIRST])
     await button('Открыть портал').click()
@@ -89,6 +114,9 @@ describe('the portal fill', () => {
   })
 
   it('uploads, then fills the group by itself: sets type and category, presses Save work, skips the file the portal does not list', async () => {
+    requeueFiles() // the first case already sent both files; this one uploads them again
+    await openPage('2. Описание')
+    await openPage('3. Загрузка')
     await button('Загрузить').click()
     await expectText('Загружено: 2 из 2, ошибок: 0')
     await browser.waitUntil(counterIs('Заполнено 1 из 2'), { timeout: 60_000 })

@@ -296,7 +296,7 @@ export async function reloadPage() {
  * Choosing the window ourselves also stops the service from asking the app for its windows before element
  * commands: that needs its frontend plugin and otherwise waits 5 s every time.
  */
-async function switchToAppWindow() {
+export async function switchToAppWindow() {
   const portalOrigin = `http://127.0.0.1:${portalPort()}`
   const handles = await browser.getWindowHandles()
   for (const handle of handles) {
@@ -346,4 +346,36 @@ export async function scanCaptionApprove() {
   await button('Approve (1)').click()
   await expectText('Одобрено: 1')
   await expect(button('Approve (1)')).not.toBeExisting()
+}
+
+/** Handles of the windows that show the fake portal (the visible portal window, or a background one). */
+export async function portalHandles(): Promise<string[]> {
+  const portalOrigin = `http://127.0.0.1:${portalPort()}`
+  const found: string[] = []
+  for (const handle of await browser.getWindowHandles()) {
+    await browser.switchToWindow(handle)
+    if ((await browser.getUrl()).startsWith(portalOrigin)) found.push(handle)
+  }
+  await switchToAppWindow()
+  return found
+}
+
+/** Closes every portal window an earlier spec left open, so a fill starts with no portal. */
+export async function closePortalWindows(): Promise<void> {
+  for (const handle of await portalHandles()) {
+    await browser.switchToWindow(handle)
+    await browser.closeWindow()
+  }
+  await switchToAppWindow()
+}
+
+/**
+ * Ends the portal fill that follows an upload when the spec has no fake portal listing the files: the fill opens a
+ * portal and waits for it to be ready, so it is cancelled (what a user would do), and the portal window it opened is closed.
+ */
+export async function cancelFill(): Promise<void> {
+  await button('Отмена').waitForExist({ timeout: 30_000 })
+  await button('Отмена').click()
+  await browser.waitUntil(async () => !(await button('Отмена').isExisting()), { timeout: 60_000 })
+  await closePortalWindows()
 }

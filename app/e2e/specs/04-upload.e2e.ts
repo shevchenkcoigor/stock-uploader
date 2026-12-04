@@ -5,6 +5,7 @@ import { pictureNames } from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
+  cancelFill,
   expectNoPageErrors,
   expectText,
   field,
@@ -77,6 +78,8 @@ describe('the Upload page', () => {
       expect({ label, values }).toEqual({ label, values: [...values].sort((a, b) => a - b) })
       expect({ label, last: values[values.length - 1] }).toEqual({ label, last: 100 })
     }
+    // no portal lists the files in this spec: the fill that follows the upload only waits, so it is cancelled
+    await cancelFill()
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
   })
 
@@ -101,18 +104,11 @@ describe('the Upload page', () => {
     await expect(fileBox(FIRST)).not.toBeSelected()
   })
 
-  it('has no portal ticks or fill button; the fill after the upload failed as a whole, without marking any file', async () => {
+  it('has no portal ticks or fill button, and the cancelled fill marks no file', async () => {
     // the ticks are per file, in the Describe card; the fill runs by itself after an upload
     await expect(button('Заполнить')).not.toBeExisting()
     await expect(field('Generative AI')).not.toBeExisting()
-    // the portal is not open in this spec (neither the panel nor a window), so the fill that follows the upload fails
-    await expectText('Ошибок: 1 группа')
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    await visiblePage().$('button=Показать').click()
-    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('окно портала не открыто'))
-    await visiblePage().$('button=Скрыть').click()
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
+    for (const name of pictureNames) await expect(portalCell(name)).not.toHaveText(expect.stringContaining('заполнен'))
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
     await screenshot('upload-portal-error')
   })

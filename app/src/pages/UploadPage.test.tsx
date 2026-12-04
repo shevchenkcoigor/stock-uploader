@@ -709,6 +709,40 @@ describe('Upload page with files already on SFTP', () => {
       expect(embedCalls()).toEqual(['portal_embed_open'])
     })
 
+    test('a fill with the panel closed opens it and closes it after the fill', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        // a real fill takes seconds: the panel is shown before it ends
+        command === 'portal_fill_uploaded' ? new Promise((resolve) => setTimeout(() => resolve([]), 50)) : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Загрузить'))
+      await waitFor(() => expect(embedCalls()).toContain('portal_embed_open'))
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_close'))
+    })
+
+    test('a fill that ends with the portal window on another site leaves the panel open', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      const error = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        command === 'portal_fill_uploaded'
+          ? Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'error', error }])
+          : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(button('Загрузить'))
+      await screen.findByText(/Ошибок: 1 группа/)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(embedCalls()).not.toContain('portal_embed_close')
+      expect(screen.getByText('Contributor Portal')).toBeTruthy()
+    })
+
     test('hides the portal while the file menu is open', async () => {
       embedBackend('embedded')
       const user = userEvent.setup()

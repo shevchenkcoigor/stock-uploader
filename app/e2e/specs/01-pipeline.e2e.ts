@@ -16,6 +16,7 @@ import {
   OTHER_FINGERPRINT,
   acceptNextKey,
   answerNextDialog,
+  cancelFill,
   button,
   dialogRequest,
   dialogShown,
@@ -248,6 +249,7 @@ describe('the pipeline, from scan to «submitted»', () => {
     await answerNextDialog('Не принимать')
     await button('Загрузить').click()
     await expectText('Загружено: 1 из 1, ошибок: 0')
+    await cancelFill() // no portal lists the files here, the fill that follows the upload only waits
     expect(await dialogShown()).toBe(false)
     expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
     expect(loggedEvents()).toContainEqual(

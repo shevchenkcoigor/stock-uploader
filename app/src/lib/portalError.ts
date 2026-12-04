@@ -22,6 +22,12 @@ const firstLine = (text: string): string => {
   return line.length > MAX_UNKNOWN ? `${line.slice(0, MAX_UNKNOWN)}…` : line
 }
 
+/** Start of the error the backend gives when the portal window is on another site (the sign-in page). */
+const OFF_SITE_PREFIX = 'окно портала на '
+
+/** Whether one of the fill errors says the portal window is not on the portal (the panel then stays open for the sign-in). */
+export const needsLogin = (issues: readonly FillIssue[]): boolean => issues.some((issue) => (issue.error ?? '').trim().startsWith(OFF_SITE_PREFIX))
+
 /**
  * Maps the error text of a portal group (written on the Rust and portal script side) to a short reason.
  * `waitMinutes` is how long the fill waited for the files to appear. Unknown texts show their first line.
@@ -36,7 +42,7 @@ export function portalReason(error: string | null | undefined, waitMinutes?: num
   if (starts('в портале нет файлов')) {
     return make('error', waitMinutes ? `не найден за ${waitMinutes} мин` : 'не найден на странице портала')
   }
-  if (starts('окно портала на ')) return make('error', 'окно портала не на Uploads: войдите в аккаунт')
+  if (starts(OFF_SITE_PREFIX)) return make('error', 'окно портала не на Uploads: войдите в аккаунт')
   if (starts('не удалось открыть страницу Uploads')) return make('error', 'не удалось открыть страницу Uploads')
   if (starts('не та страница портала')) return make('error', 'не та страница портала')
   if (starts('не удалось перезагрузить страницу портала')) return make('error', 'не удалось перезагрузить страницу портала')
