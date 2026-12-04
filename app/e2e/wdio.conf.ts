@@ -38,7 +38,9 @@ export const config: WebdriverIO.Config = {
   },
   waitforTimeout: 15_000,
   // a picture of the window at the moment a case failed, uploaded with the other artifacts by CI
-  async afterTest(test, _context, { passed }) {
+  async afterTest(test, _context, { passed, duration }) {
+    // per-case time, so a slow case shows in the log (the spec reporter prints only the file total)
+    console.log(`[case ${(duration / 1000).toFixed(1)}s] ${test.parent}: ${test.title}`)
     if (passed) return
     const name = `failed-${test.parent}-${test.title}`.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 120)
     await browser.saveScreenshot(join(artifacts, 'screenshots', `${name}.png`)).catch(() => undefined)
