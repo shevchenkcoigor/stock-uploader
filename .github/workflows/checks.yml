@@ -75,9 +75,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tauri system libraries
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+        uses: ./.github/actions/setup-linux
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
@@ -98,9 +96,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tauri system libraries
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+        uses: ./.github/actions/setup-linux
       - name: cargo test
         run: cargo test
 

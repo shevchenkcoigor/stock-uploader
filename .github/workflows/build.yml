@@ -93,9 +93,7 @@ jobs:
       - name: Tauri system libraries
         if: runner.os == 'Linux'
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+        uses: ./.github/actions/setup-linux
       - run: npm ci
       # The bundler downloads its tools from GitHub releases on first use: AppImage tools on Linux, WiX and NSIS on
       # Windows (nothing on macOS). Which tools it wants is set by the CLI version, hence the key.
