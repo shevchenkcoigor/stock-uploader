@@ -113,19 +113,6 @@ describe('the Upload page', () => {
     await expect(fictional()).toBeEnabled()
   })
 
-  it('shows a summary of the errors when the portal fill cannot start, without marking any file', async () => {
-    // the portal is not open in this spec (neither the panel nor a window), so the fill fails as a whole
-    await button('Заполнить').click()
-    await expectText('Ошибок: 1 группа')
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    await visiblePage().$('button=Показать').click()
-    await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('окно портала не открыто'))
-    await visiblePage().$('button=Скрыть').click()
-    await expect(visiblePage().$('ul')).not.toBeExisting()
-    for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
-    await screenshot('upload-portal-error')
-  })
-
   it('marks only the ticked files as submitted, one at a time', async () => {
     await fileBox(SECOND).click()
     await button(MARK(1)).click()

@@ -760,7 +760,6 @@ pub async fn portal_fill_uploaded(
     save: bool,
     wait_minutes: u32,
 ) -> AppResult<Vec<PortalGroupResult>> {
-    let window = app.get_webview(PORTAL_LABEL).ok_or_else(|| AppError::Check("окно портала не открыто".to_string()))?;
     if control.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::Check("заполнение уже идёт".to_string()));
     }
@@ -770,9 +769,25 @@ pub async fn portal_fill_uploaded(
         Some(conn) => portal::uploaded_groups(&conn)?,
         None => Vec::new(),
     };
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let cancel = &app.state::<PortalControl>().cancel;
+        let Some(window) = wait_for_portal(&app, cancel)? else {
+            let results: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    let result = group_result(group, error_result(portal::CANCELLED));
+                    emit_finished(&app, &result);
+                    result
+                })
+                .collect();
+            log_results(&results, save);
+            notify_finished(&app, &results, wait_minutes);
+            return Ok(results);
+        };
         let run = RunOptions { generative_ai, fictional, save, wait_minutes };
         let results = fill_groups(&app, &window, &groups, &run, cancel);
         log_results(&results, save);
@@ -784,6 +799,27 @@ pub async fn portal_fill_uploaded(
     })
     .await
     .map_err(|error| AppError::Check(error.to_string()))?
+}
+
+/// How long to wait for the portal webview: the page opens the panel right before the command.
+const PORTAL_APPEAR_TIMEOUT: Duration = Duration::from_secs(15);
+const PORTAL_APPEAR_POLL: Duration = Duration::from_millis(200);
+
+/// Waits (bounded) for the `portal` webview to exist; `None` when the run was cancelled meanwhile.
+fn wait_for_portal(app: &AppHandle, cancel: &AtomicBool) -> AppResult<Option<Webview>> {
+    let started = Instant::now();
+    loop {
+        if let Some(window) = app.get_webview(PORTAL_LABEL) {
+            return Ok(Some(window));
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if started.elapsed() >= PORTAL_APPEAR_TIMEOUT {
+            return Err(AppError::Check("панель портала не открылась, попробуйте ещё раз".to_string()));
+        }
+        std::thread::sleep(PORTAL_APPEAR_POLL);
+    }
 }
 
 /// Writes one Журнал event per finished group, in a single protected run; with `save` a group that ended `done`

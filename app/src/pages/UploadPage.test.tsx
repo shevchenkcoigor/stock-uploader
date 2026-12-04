@@ -90,6 +90,16 @@ describe('Upload page', () => {
     expect((screen.getByLabelText('Вымышленные люди и объекты') as HTMLInputElement).disabled).toBe(true)
   })
 
+  test('the fill button says it opens the portal panel for the fill and closes it after', async () => {
+    fakeBackend()
+    renderPage()
+    await screen.findByText('a.jpg')
+    const title = button('Заполнить').getAttribute('title') ?? ''
+    expect(title).toContain('Откроет панель портала')
+    expect(title).toContain('закроет её после')
+    expect(title).not.toContain('в фоне')
+  })
+
   test('shows a spinner, then a tick or a cross with the error, per file; no step log', async () => {
     fakeBackend()
     const base = invoke.getMockImplementation()
@@ -667,6 +677,39 @@ describe('Upload page with files already on SFTP', () => {
       rerender(<UploadPage active={false} navigate={() => undefined} />)
       await new Promise((resolve) => setTimeout(resolve, 30))
       expect(embedCalls()).toEqual(['portal_embed_open'])
+    })
+
+    test('a fill with the panel closed opens it and closes it after the fill', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        command === 'portal_fill_uploaded' ? Promise.resolve([]) : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(screen.getByTestId('fill-portal'))
+      await waitFor(() => expect(embedCalls()).toContain('portal_embed_open'))
+      await waitFor(() => expect(embedCalls().at(-1)).toBe('portal_embed_close'))
+    })
+
+    test('a fill that ends with the portal window on another site leaves the panel open', async () => {
+      embedBackend('embedded')
+      const base = invoke.getMockImplementation()
+      const error = 'окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads'
+      invoke.mockImplementation((command: string, args?: unknown) =>
+        command === 'portal_fill_uploaded'
+          ? Promise.resolve([{ category: 'People', contentType: 'photo', files: ['a.jpg'], status: 'error', error }])
+          : base?.(command, args),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText('a.jpg')
+      await user.click(screen.getByTestId('fill-portal'))
+      await screen.findByText(/Ошибок: 1 группа/)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(embedCalls()).not.toContain('portal_embed_close')
+      expect(screen.getByText('Contributor Portal')).toBeTruthy()
     })
 
     test('hides the portal while the file menu is open', async () => {
