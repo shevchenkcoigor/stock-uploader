@@ -17,6 +17,7 @@ import {
   startFile,
   statuses,
   visiblePage,
+  waitForText,
 } from '../support.ts'
 
 const levelFilter = () => visiblePage().$$('select')[0]
@@ -41,11 +42,18 @@ describe('the log', () => {
     await portalControl(portalPort()).reset([...pictureNames])
     await openPage('3. Загрузка')
     await button('Загрузить').click()
-    await expectText('Загружено: 2 из 2, ошибок: 0')
+    await waitForText('Загружено: 2 из 2, ошибок: 0')
     await browser.waitUntil(() => statuses().every((status) => status === 'filled'), { timeout: 60_000 })
     await closePortalWindows()
-    await visiblePage().$('input[aria-label="Выбрать все файлы"]').click()
-    await button('Отметить выбранные отправленными (2)').click()
+    // the files turn `filled` in the database before the page ends the fill: until then the header box is disabled
+    // and a click on it does nothing, so wait for the page itself to be idle
+    const headerBox = visiblePage().$('input[aria-label="Выбрать все файлы"]')
+    await expect(headerBox).toBeEnabled()
+    await headerBox.click()
+    await expect(headerBox).toBeSelected()
+    const mark = button('Отметить выбранные отправленными (2)')
+    await expect(mark).toBeEnabled()
+    await mark.click()
     await expectText('Отмечено отправленными: 2')
     await openPage('Журнал')
   })
