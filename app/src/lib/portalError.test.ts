@@ -12,6 +12,13 @@ describe('portalReason', () => {
     expect(portalReason('в портале нет файлов: c.jpg').text).toBe('не найден на странице портала')
     expect(portalReason('в портале нет файлов: c.jpg', 30).text).toBe('не найден за 30 мин')
     expect(portalReason('не та страница портала, не найдено: a').text).toBe('не та страница портала')
+    expect(portalReason('окно портала на auth.adobe.com, войдите в аккаунт Adobe и откройте страницу Uploads').text).toBe(
+      'окно портала не на Uploads: войдите в аккаунт',
+    )
+    expect(portalReason('не удалось открыть страницу Uploads: окно на https://x.adobe.com/en/dashboard').text).toBe(
+      'не удалось открыть страницу Uploads',
+    )
+    expect(portalReason('окно портала не открыто').text).toBe('окно портала не открыто')
     const cases: Array<[string, string]> = [
       ['категория не установилась: select=1, кнопка «x»', 'категория не установилась'],
       ['нет выбора категории', 'категория не установилась'],

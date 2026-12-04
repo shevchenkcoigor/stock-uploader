@@ -20,7 +20,7 @@ use crate::db;
 use crate::error::{AppError, AppResult};
 
 const PORTAL_LABEL: &str = "portal";
-const PORTAL_URL: &str = "https://contributor.stock.adobe.com/";
+const PORTAL_URL: &str = "https://contributor.stock.adobe.com/en/uploads";
 const PORTAL_TITLE: &str = "Adobe Stock Contributor Portal";
 const PORTAL_WIDTH: f64 = 1280.0;
 const PORTAL_HEIGHT: f64 = 900.0;
@@ -281,6 +281,34 @@ fn stop_job(window: &Webview) -> Option<portal::PortalState> {
     last
 }
 
+/// Makes sure the window is on the Uploads page. Another page of the portal is navigated to the target; another site (login) is left
+/// alone and reported as a wrong page. Returns the result to give back when the fill must not start.
+fn ensure_uploads_page(window: &Webview, cancel: &AtomicBool) -> AppResult<Option<PortalFillResult>> {
+    let target = portal_url()?;
+    let current = window.url().map_err(|error| AppError::Check(error.to_string()))?;
+    match portal::page_check(&current, &target) {
+        portal::PageCheck::Right => Ok(None),
+        portal::PageCheck::Elsewhere => Ok(Some(error_result(portal::elsewhere_error(&current)))),
+        portal::PageCheck::Navigate => {
+            if !navigate_and_wait(window, &target, cancel) {
+                let message = if cancel.load(Ordering::SeqCst) {
+                    portal::CANCELLED.to_string()
+                } else {
+                    let now = window.url().unwrap_or(current);
+                    portal::uploads_failed_error(&now)
+                };
+                return Ok(Some(error_result(message)));
+            }
+            let now = window.url().map_err(|error| AppError::Check(error.to_string()))?;
+            Ok(match portal::page_check(&now, &target) {
+                portal::PageCheck::Right => None,
+                portal::PageCheck::Navigate => Some(error_result(portal::uploads_failed_error(&now))),
+                portal::PageCheck::Elsewhere => Some(error_result(portal::elsewhere_error(&now))),
+            })
+        }
+    }
+}
+
 fn fill_blocking(
     app: &AppHandle,
     window: &Webview,
@@ -289,6 +317,9 @@ fn fill_blocking(
 ) -> AppResult<PortalFillResult> {
     let job_id = new_job_id();
     let options = FillOptions { job_id: &job_id, ..*options };
+    if let Some(result) = ensure_uploads_page(window, cancel)? {
+        return Ok(result);
+    }
     window.eval(INJECT_SCRIPT).map_err(eval_error)?;
     window.eval(portal::run_call(&options)?).map_err(eval_error)?;
     let started = Instant::now();
@@ -440,11 +471,24 @@ fn pause(cancel: &AtomicBool, seconds: u32) -> bool {
     !cancel.load(Ordering::SeqCst)
 }
 
+/// Navigates the window to `target` and waits until the page reports `complete`.
+fn navigate_and_wait(window: &Webview, target: &tauri::Url, cancel: &AtomicBool) -> bool {
+    if window.navigate(target.clone()).is_err() {
+        return false;
+    }
+    wait_loaded(window, cancel)
+}
+
 /// Reloads the portal page and waits until it reports `complete`.
 fn reload_and_wait(window: &Webview, cancel: &AtomicBool) -> bool {
     if window.eval("location.reload()").is_err() {
         return false;
     }
+    wait_loaded(window, cancel)
+}
+
+/// Waits (bounded by `LOAD_TIMEOUT`) until the page reports `complete`; false when cancelled.
+fn wait_loaded(window: &Webview, cancel: &AtomicBool) -> bool {
     // Give the navigation time to start, so the old page is not read as loaded.
     if !pause(cancel, 2) {
         return false;
@@ -493,10 +537,19 @@ fn fill_group(
             portal::Next::Defer => return GroupRun::Deferred(result),
             portal::Next::Cancel => {
                 // Only a result that the cancel itself ended (a retry that was still pending) becomes cancelled.
-                if error.is_some_and(portal::is_retryable_error) {
+                if error.is_some_and(|error| portal::is_retryable_error(error) || portal::is_off_site_error(error)) {
                     result.error = Some(portal::CANCELLED.to_string());
                 }
                 return GroupRun::Done(result);
+            }
+            portal::Next::WaitForSite => {
+                if !wait_for_site(app, window, wait_minutes, spent + group_started.elapsed(), cancel) {
+                    if cancel.load(Ordering::SeqCst) {
+                        result.error = Some(portal::CANCELLED.to_string());
+                    }
+                    return GroupRun::Done(result);
+                }
+                continue;
             }
             portal::Next::Retry => {}
         }
@@ -510,6 +563,26 @@ fn fill_group(
         }
         attempt += 1;
     }
+}
+
+/// How often the window's address is checked while waiting for the user to log in.
+const SITE_POLL: Duration = Duration::from_secs(2);
+
+/// Waits, without reloading, until the window is on the portal's site again; false when cancelled or the budget ended.
+fn wait_for_site(app: &AppHandle, window: &Webview, wait_minutes: u32, spent: Duration, cancel: &AtomicBool) -> bool {
+    let Ok(target) = portal_url() else { return false };
+    let started = Instant::now();
+    while portal::can_retry(wait_minutes, spent + started.elapsed()) {
+        let left = portal::minutes_left(wait_minutes, spent + started.elapsed());
+        let _ = app.emit(WAIT_EVENT, format!("жду вход в портал, осталось {left} мин"));
+        if !pause(cancel, SITE_POLL.as_secs() as u32) {
+            return false;
+        }
+        if window.url().is_ok_and(|url| portal::page_check(&url, &target) != portal::PageCheck::Elsewhere) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Turns a group's result into the final record (without emitting anything).

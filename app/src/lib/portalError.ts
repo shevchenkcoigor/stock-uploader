@@ -36,6 +36,8 @@ export function portalReason(error: string | null | undefined, waitMinutes?: num
   if (starts('в портале нет файлов')) {
     return make('error', waitMinutes ? `не найден за ${waitMinutes} мин` : 'не найден на странице портала')
   }
+  if (starts('окно портала на ')) return make('error', 'окно портала не на Uploads: войдите в аккаунт')
+  if (starts('не удалось открыть страницу Uploads')) return make('error', 'не удалось открыть страницу Uploads')
   if (starts('не та страница портала')) return make('error', 'не та страница портала')
   if (starts('не удалось перезагрузить страницу портала')) return make('error', 'не удалось перезагрузить страницу портала')
   if (starts('страница вернула состояние другой задачи')) return make('error', 'портал ответил на другую задачу')
