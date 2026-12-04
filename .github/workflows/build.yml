@@ -20,14 +20,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Pull requests that touch only documentation (*.md, docs/, .claude/) skip every other job except `CI gate`.
+  # Every other event (push to main, merge queue, manual run) always runs everything.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            # old and new name: a code file renamed into docs/ is a code change
+            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+            [ -n "$files" ] || { echo "no files listed for the pull request" >&2; exit 1; }
+            code=false
+            while IFS= read -r f; do
+              case "$f" in
+                *.md | docs/* | .claude/*) ;;
+                *) code=true ;;
+              esac
+            done <<<"$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
+
+  # The checks, builds and window tests run in parallel: none waits for another, `CI gate` needs all of them.
   app:
     name: Checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/checks.yml
 
-  # Builds run only when the checks passed.
+  # The installers were already built on the pull request, so the merge queue does not build them again; its run
+  # still has the checks and the window tests on top of main.
   build:
     name: Build (${{ matrix.os }})
-    needs: app
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -44,9 +83,13 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - run: rustup toolchain install # as in rust-toolchain.toml
+      # Release-profile build: its own cache (the checks and window tests compile with other profiles), saved only
+      # from main: pull request and merge-queue refs are unique, their caches are never restored and would only evict main's.
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
+          shared-key: build-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tauri system libraries
         if: runner.os == 'Linux'
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
@@ -71,8 +114,13 @@ jobs:
           key: tauri-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.tauri.outputs.cli }}
       # Retried because a tool download can fail (HTTP 502); a real build error fails all three attempts.
       # pwsh runs on every OS and is already the default on Windows, so the build environment there is unchanged.
+      # This is a check build, not the release: opt-level 1 instead of 3 compiles much faster, mostly on Windows.
+      # LTO is off and codegen-units is already 16 by default (Cargo.toml has no release profile), so there is
+      # nothing to lower there. release.yml builds the full profile.
       - name: Build
         shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
         run: |
           foreach ($attempt in 1..3) {
             npm run tauri -- build
@@ -98,16 +146,34 @@ jobs:
 
   window:
     name: Window tests
-    needs: app
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/e2e.yml
 
   # Always runs and fails unless every job before it succeeded: a skipped required check would count as passed.
+  # `skipped` is accepted only where it is expected: everything when the pull request changed no code, and the
+  # installer builds in the merge queue. Failed and cancelled are never accepted.
   gate:
     name: CI gate
-    needs: [app, build, window]
+    needs: [changes, app, build, window]
     if: always()
     runs-on: ubuntu-latest
+    env:
+      CHANGES: ${{ needs.changes.result }}
+      CODE: ${{ needs.changes.outputs.code }}
+      EVENT: ${{ github.event_name }}
+      APP: ${{ needs.app.result }}
+      BUILD: ${{ needs.build.result }}
+      WINDOW: ${{ needs.window.result }}
     steps:
       - run: |
-          echo "checks: ${{ needs.app.result }}, builds: ${{ needs.build.result }}, window: ${{ needs.window.result }}"
-          [ "${{ needs.app.result }}" = success ] && [ "${{ needs.build.result }}" = success ] && [ "${{ needs.window.result }}" = success ]
+          echo "changes: $CHANGES (code: $CODE), checks: $APP, builds: $BUILD, window: $WINDOW"
+          ok() { # result, whether skipped is fine
+            [ "$1" = success ] || { [ "$1" = skipped ] && [ "$2" = yes ]; }
+          }
+          [ "$CHANGES" = success ] || exit 1
+          nocode=no
+          [ "$CODE" = false ] && nocode=yes
+          queue=$nocode
+          [ "$EVENT" = merge_group ] && queue=yes
+          ok "$APP" "$nocode" && ok "$BUILD" "$queue" && ok "$WINDOW" "$nocode"
