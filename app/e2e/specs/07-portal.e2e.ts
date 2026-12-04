@@ -33,6 +33,8 @@ import {
   requeueFiles,
   seedFilledFiles,
   unfillFiles,
+  pressCancel,
+  waitForText,
 } from '../support.ts'
 
 const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
@@ -118,7 +120,7 @@ describe('the portal fill', () => {
     await openPage('2. Описание')
     await openPage('3. Загрузка')
     await button('Загрузить').click()
-    await expectText('Загружено: 2 из 2, ошибок: 0')
+    await waitForText('Загружено: 2 из 2, ошибок: 0')
     await browser.waitUntil(counterIs('Заполнено 1 из 2'), { timeout: 60_000 })
 
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
@@ -220,9 +222,8 @@ describe('the portal fill', () => {
     await portal.reset([], [FIRST, SECOND])
     await browser.waitUntil(async () => (await portal.state()).ready === 1)
     await button('Загрузить').click()
-    await expectText('Загружено: 2 из 2, ошибок: 0')
-    await button('Отмена').click()
-    await browser.waitUntil(async () => !(await button('Отмена').isExisting()), { timeout: 60_000 })
+    await waitForText('Загружено: 2 из 2, ошибок: 0')
+    await pressCancel(60_000)
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
 
     // the portal lists the files now; nothing is pending, yet the button fills the files that are on SFTP

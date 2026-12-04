@@ -36,6 +36,7 @@ import {
   toolbarCaption,
   visiblePage,
   writeHostKeys,
+  waitForText,
 } from '../support.ts'
 
 const MIN_TEXT_COLUMN = 100 // px; narrower and a cell shows next to nothing
@@ -248,7 +249,7 @@ describe('the pipeline, from scan to «submitted»', () => {
     writeHostKeys({})
     await answerNextDialog('Не принимать')
     await button('Загрузить').click()
-    await expectText('Загружено: 1 из 1, ошибок: 0')
+    await waitForText('Загружено: 1 из 1, ошибок: 0')
     await cancelFill() // no portal lists the files here, the fill that follows the upload only waits
     expect(await dialogShown()).toBe(false)
     expect(rememberedKeys()).toEqual({ [address()]: server.fingerprint })
