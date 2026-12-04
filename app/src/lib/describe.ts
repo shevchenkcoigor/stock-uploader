@@ -1,4 +1,4 @@
-import type { FileRow } from './api'
+import type { AiTicks, ContentType, FileRow } from './api'
 import { categoryName } from './categories'
 import { viewOf } from './status'
 
@@ -13,6 +13,38 @@ const BYTES_IN_MB = 1024 * 1024
 
 export type SortField = 'name' | 'title' | 'keywords' | 'category' | 'contentType' | 'resolution' | 'size' | 'status'
 export type Dimensions = Readonly<Record<string, readonly [number, number]>>
+
+/** The fields one edit changes; a missing one stays as stored. */
+export interface RowEdit {
+  title?: string
+  keywords?: string[]
+  category?: string
+  contentType?: ContentType
+  ticks?: AiTicks
+}
+
+/** Arguments of the save command (see `describeApi.save`). */
+export interface SaveArgs {
+  title: string
+  keywords: string[]
+  category: string
+  contentType: ContentType | null
+  ticks: AiTicks
+}
+
+/**
+ * The whole-row arguments of the save command: the edited fields over the latest stored row. `contentType` and
+ * `ticks` are not read from the row: the backend keeps the stored value (COALESCE) when they are null or missing.
+ */
+export function saveArgs(row: FileRow, edit: RowEdit): SaveArgs {
+  return {
+    title: (edit.title ?? row.title).trim(),
+    keywords: edit.keywords ?? row.keywords,
+    category: edit.category ?? row.category,
+    contentType: edit.contentType ?? null,
+    ticks: edit.ticks ?? {},
+  }
+}
 
 /** 'a, b,, a' -> ['a', 'b']: trimmed, no empty or repeated tags, order kept. */
 export function parseKeywords(text: string): string[] {

@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeApi, prefsApi, type AiTicks, type ContentType, type FileRow } from '../../lib/api'
 import {
   FILTER_ALL,
   filterRows,
   movedText,
+  saveArgs,
   sortRows,
   type Dimensions,
+  type RowEdit,
   type SortField,
 } from '../../lib/describe'
 import { DATA_CHANGED_EVENT } from '../../lib/events'
@@ -146,19 +148,23 @@ export function useDescribe(active: boolean) {
     }
   }
 
-  const save = (
-    filename: string,
-    title: string,
-    keywords: string[],
-    category: string,
-    contentType: ContentType | null = null,
-    ticks: AiTicks = {},
-  ) =>
-    report(async () => {
-      const saved = await describeApi.save(filename, title, keywords, category, contentType, ticks)
-      if (!saved) throw new Error('файл уже отправлен или не подлежит описанию, его не правят')
-      return `Сохранено: ${filename}`
-    }, `не удалось сохранить ${filename}`)
+  // The backend takes the whole row, so every save is built from the stored row at its turn, after the earlier saves
+  // are stored: two quick edits both stay, and a stale row on the page cannot put an old value back.
+  const saving = useRef<Promise<unknown>>(Promise.resolve())
+  const save = (filename: string, edit: RowEdit) => {
+    const run = () =>
+      report(async () => {
+        const stored = (await describeApi.files()).find((row) => row.filename === filename)
+        if (!stored) throw new Error('файла больше нет в списке')
+        const { title, keywords, category, contentType, ticks } = saveArgs(stored, edit)
+        const saved = await describeApi.save(filename, title, keywords, category, contentType, ticks)
+        if (!saved) throw new Error('файл уже отправлен или не подлежит описанию, его не правят')
+        return `Сохранено: ${filename}`
+      }, `не удалось сохранить ${filename}`)
+    const next = saving.current.then(run)
+    saving.current = next
+    return next
+  }
 
   const moveFiles = (files: string[], status: string) =>
     report(async () => {

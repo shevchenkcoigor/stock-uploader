@@ -160,7 +160,7 @@ export function DescribePage({ active }: PageProps) {
               onSelect={state.select}
               onToggleMark={state.toggleMark}
               onToggleAll={state.toggleAll}
-              onSave={(...args) => void actions.save(...args)}
+              onSave={(filename, edit) => void actions.save(filename, edit)}
               onStatus={(filename, status) => void actions.moveFiles([filename], status)}
               onOpen={open}
               onError={fail}
@@ -200,7 +200,7 @@ export function DescribePage({ active }: PageProps) {
         dims={state.dims}
         hasPrev={index > 0}
         hasNext={index >= 0 && index < visible.length - 1}
-        onSave={(...args) => void actions.save(...args)}
+        onSave={(filename, edit) => void actions.save(filename, edit)}
         onStatus={(filename, status) => void actions.moveFiles([filename], status)}
         onApprove={(filename) => void actions.approve([filename])}
         onStep={state.step}

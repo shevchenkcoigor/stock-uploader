@@ -5,7 +5,7 @@ import { filesApi, type AiTicks, type ContentType, type FileRow, type ModelChoic
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { viewOf } from '../../lib/status'
-import { PICKABLE_STATUSES, RECAPTIONABLE, formatSize, modelTitle, resolutionText, type Dimensions } from '../../lib/describe'
+import { PICKABLE_STATUSES, RECAPTIONABLE, formatSize, modelTitle, resolutionText, type Dimensions, type RowEdit } from '../../lib/describe'
 
 const AUTOSAVE_DELAY_MS = 700 // a pause in typing the title that saves it
 const PREVIEW_SIDE = 240
@@ -52,7 +52,7 @@ interface Props {
   dims: Dimensions
   hasPrev: boolean
   hasNext: boolean
-  onSave: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null, ticks: AiTicks) => void
+  onSave: (filename: string, edit: RowEdit) => void
   onStatus: (filename: string, status: string) => void
   onApprove: (filename: string) => void
   onStep: (delta: number) => void
@@ -95,14 +95,26 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
 
   const commit = (next: Partial<Draft>) => {
     if (!row) return
+    const typing = timer.current !== undefined
     window.clearTimeout(timer.current)
     timer.current = undefined
     const merged = { ...draft, ...next }
     // A tick makes the backend add or remove the title label: the card then shows the stored title, not the typed one.
     setDraft('generativeAi' in next || 'fictional' in next ? { ...merged, title: null } : merged)
-    onSave(row.filename, (merged.title ?? row.title).trim(), merged.keywords ?? row.keywords, merged.category ?? row.category, merged.contentType, {
-      ...(merged.generativeAi !== null && { generativeAi: merged.generativeAi }),
-      ...(merged.fictional !== null && { fictional: merged.fictional }),
+    // Only what the person changed goes out, and a title typed but not yet stored: the rest is read from the stored row.
+    const ticks: AiTicks = {
+      ...(next.generativeAi != null && { generativeAi: next.generativeAi }),
+      ...(next.fictional != null && { fictional: next.fictional }),
+    }
+    const tick = 'generativeAi' in next || 'fictional' in next
+    // The typed title goes out only with the typing itself (timer, blur, closing the card) or a tick: a draft that
+    // outlived its save must not overwrite a title edited elsewhere since.
+    onSave(row.filename, {
+      ...(merged.title !== null && (typing || tick) && { title: merged.title }),
+      ...(next.keywords != null && { keywords: next.keywords }),
+      ...(next.category != null && { category: next.category }),
+      ...(next.contentType != null && { contentType: next.contentType }),
+      ...(Object.keys(ticks).length > 0 && { ticks }),
     })
   }
   useEffect(() => {

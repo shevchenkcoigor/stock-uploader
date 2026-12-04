@@ -142,6 +142,19 @@ describe('the Describe page', () => {
     await browser.waitUntil(() => stored()?.title === `${base} Generative AI`)
   })
 
+  it('two edits in a row, without waiting between them, both stay (#110)', async () => {
+    const stored = () => storedFiles().find((file) => file.filename === SECOND)
+    const change = async (category: string, type: string) => {
+      await choose(categorySelect(SECOND), category)
+      await choose(typeSelect(SECOND), type) // at once: the page still shows the old row
+      await browser.waitUntil(() => stored()?.category === category && stored()?.contentType === type)
+      await expect(categorySelect(SECOND)).toHaveValue(category)
+      await expect(typeSelect(SECOND)).toHaveValue(type)
+    }
+    await change('5', 'illustration') // second.jpg starts in category 2: a different one, so a revert shows
+    await change(flagged.category, 'photo') // back for the later cases
+  })
+
   it('opens the image on a double click, but a double click on a cell edits it instead', async () => {
     const before = (await fileCalls()).length
     await doubleClick(nameCell(FIRST))
