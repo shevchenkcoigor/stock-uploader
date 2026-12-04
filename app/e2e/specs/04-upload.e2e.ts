@@ -27,6 +27,16 @@ const headerBox = () => visiblePage().$('input[aria-label="Выбрать все
 const fileBox = (name: string) => visiblePage().$(`input[aria-label="Выбрать ${name}"]`)
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
 
+/** What each progress bar shows right now, by its label (the series only holds what the observer saw). */
+const barValues = (labels: string[]) =>
+  browser.execute(
+    (names: string[]) =>
+      Object.fromEntries(
+        names.map((name) => [name, Number(document.querySelector(`[role="progressbar"][aria-label="${name}"]`)?.getAttribute('aria-valuenow'))]),
+      ),
+    labels,
+  )
+
 const headerIndeterminate = () =>
   browser.execute(() => {
     const box = document.querySelector<HTMLInputElement>('main > div:not([hidden]) thead input[type="checkbox"]')
@@ -57,23 +67,30 @@ describe('the Upload page', () => {
   })
 
   it('moves every progress bar forward only, to the end', async () => {
+    const labels = ['Общий прогресс', `Прогресс ${FIRST}`, `Прогресс ${SECOND}`]
     server.hold()
     await button('Загрузить').click()
+    // the first file is on the wire and held: the bars are mid-run, nothing is finished yet
     await browser.waitUntil(() => server.opened.length === 1)
     await screenshot('upload-bars-running')
+    expect(statuses()).toEqual(['pending', 'pending'])
     server.release()
-    await expectText('Загружено: 2 из 2, ошибок: 0')
-    // the bars ease to their last value after the report
+    // the files are stored and the app has recorded them: the state the bars must end in
+    await browser.waitUntil(() => statuses().join() === 'uploaded,uploaded')
+    expect([...server.files.keys()].sort()).toHaveLength(pictureNames.length)
+    // the bars ease to their last value after the report: wait for what they show, not for a time
     await browser.waitUntil(async () => {
-      const bars = await progressSeries()
-      const labels = ['Общий прогресс', `Прогресс ${FIRST}`, `Прогресс ${SECOND}`]
-      return labels.every((label) => bars[label]?.[bars[label].length - 1] === 100)
+      const shown = await barValues(labels)
+      return labels.every((label) => shown[label] === 100)
     })
 
+    // the run is over for the page too: the report is shown and the button is free, so the next case starts idle
+    await expectText('Загружено: 2 из 2, ошибок: 0')
+    await browser.waitUntil(async () => !(await button('Пауза').isEnabled()))
+
     const series = await progressSeries()
-    const labels = Object.keys(series)
-    expect(labels).toEqual(expect.arrayContaining(['Общий прогресс', `Прогресс ${FIRST}`, `Прогресс ${SECOND}`]))
-    for (const label of labels) {
+    expect(Object.keys(series)).toEqual(expect.arrayContaining(labels))
+    for (const label of Object.keys(series)) {
       const values = series[label]
       expect({ label, values }).toEqual({ label, values: [...values].sort((a, b) => a - b) })
       expect({ label, last: values[values.length - 1] }).toEqual({ label, last: 100 })

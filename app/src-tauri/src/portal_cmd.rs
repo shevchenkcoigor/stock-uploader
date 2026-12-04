@@ -458,7 +458,11 @@ impl Drop for RunGuard {
 const GROUP_EVENT: &str = "portal-group";
 const WAIT_EVENT: &str = "portal-wait";
 /// Pause between retries while the portal has not listed the uploaded files yet.
+#[cfg(not(feature = "e2e"))]
 const RETRY_PAUSE_SECS: u32 = 20;
+/// Window tests use a short pause so a deferred group does not stall the run.
+#[cfg(feature = "e2e")]
+const RETRY_PAUSE_SECS: u32 = 1;
 /// How long to wait for the reloaded page to finish loading.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 

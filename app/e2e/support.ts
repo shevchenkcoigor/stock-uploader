@@ -3,7 +3,7 @@
 // it empties the database and the settings and reloads the page, which is as good as a fresh start but fast.
 import { $, $$, browser, expect } from '@wdio/globals'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -42,7 +42,7 @@ export const rowNames = () =>
 
 // SHA-256 of nothing: well formed, and no server key has it
 export const OTHER_FINGERPRINT = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU'
-export const writeHostKeys = (hosts: Record<string, string>) => writeFileSync(hostKeysFile, JSON.stringify({ hosts }))
+export const writeHostKeys = (hosts: Record<string, string>) => replaceFile(hostKeysFile, JSON.stringify({ hosts }))
 export const rememberedKeys = () => (JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: Record<string, string> }).hosts
 
 export const pictureHashes = () =>
@@ -123,11 +123,21 @@ export function seedFilledFiles(): void {
   withDatabase(false, (db) => db.exec("UPDATE files SET status = 'filled' WHERE status = 'uploaded'"))
 }
 
+/**
+ * Replaces a file the app reads on each command in one step, as the app itself saves it (a temporary file, then
+ * a rename): a plain write is empty for a moment, and an app that reads then fails on a broken file.
+ */
+function replaceFile(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const temporary = `${file}.e2e-tmp`
+  writeFileSync(temporary, text)
+  renameSync(temporary, file)
+}
+
 /** Merges values into the settings file the way the Settings page saves them. */
 export function writeSettings(values: Record<string, string>): void {
-  mkdirSync(dirname(settingsFile), { recursive: true })
   const now = existsSync(settingsFile) ? (JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, string>) : {}
-  writeFileSync(settingsFile, JSON.stringify({ ...now, ...values }))
+  replaceFile(settingsFile, JSON.stringify({ ...now, ...values }))
 }
 
 export const readSettings = () => JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, string>
@@ -317,17 +327,40 @@ export async function switchToAppWindow() {
 }
 
 /**
+ * True while a run of the app is going on: a stop button is enabled (upload, fill, scan, caption), or files wait in
+ * the queue while «Загрузить» is disabled. The second rule covers the time a host-key dialog is open, when the
+ * pause button is disabled too, and the moment between a command and its stop button.
+ */
+async function appIsBusy(): Promise<boolean> {
+  const stopButtonOn = await browser.execute(() =>
+    [...document.querySelectorAll('main button')].some(
+      (node) => ['Пауза', 'Отмена', 'Остановить'].includes(node.textContent?.trim() ?? '') && !(node as HTMLButtonElement).disabled,
+    ),
+  )
+  if (stopButtonOn) return true
+  const upload = await browser.execute(() => {
+    const found = [...document.querySelectorAll('main button')].find((node) => node.textContent?.trim() === 'Загрузить')
+    return found ? (found as HTMLButtonElement).disabled : false
+  })
+  return upload && storedFiles().some((file) => file.status === 'pending')
+}
+
+/**
  * The start of every spec file. Empties what an earlier file left (rows, log, settings, remembered server
- * keys, prepared copies) and reloads the page; the original pictures stay. Settings and keys are deleted
- * while the app is idle: it reads them again on each command.
+ * keys, prepared copies) and reloads the page; the original pictures stay. The files are changed only once no
+ * run is going on in the app: the app reads them again on each command, and a file that disappears between
+ * the app's check and its read fails that command with «No such file or directory». The settings are not
+ * deleted but replaced by an empty set in one step, so the app never finds them missing or half written.
  */
 export async function startFile() {
+  await switchToAppWindow()
+  await browser.waitUntil(async () => !(await appIsBusy()), { timeoutMsg: 'a run of the previous spec file is still going on' })
   if (existsSync(database)) withDatabase(false, (db) => db.exec('DELETE FROM files; DELETE FROM events;'))
-  for (const file of [settingsFile, hostKeysFile]) rmSync(file, { force: true })
+  replaceFile(settingsFile, '{}')
+  rmSync(hostKeysFile, { force: true })
   rmSync(join(dirname(database), 'export'), { recursive: true, force: true })
   // the fake portal page forgets what an earlier file filled in
   await portalControl(portalPort()).reset([])
-  await switchToAppWindow()
   await reloadPage()
   await installHooks()
 }
