@@ -122,6 +122,8 @@ describe('the Upload page', () => {
     const portal = portalControl(portalPort())
     await portal.signedOut(true)
     await visiblePage().$('[data-testid="fill-portal"]').click()
+    // let the portal window open first: reading the app window while it opens hangs the Linux driver (07 waits too)
+    await browser.waitUntil(async () => (await portalHandles()).length === 1, { timeout: 30_000 })
     // every group gets the sign-in error: the two files are in two categories
     await expectText('Ошибок: 2 группы')
     await expect(visiblePage().$('ul')).not.toBeExisting()
@@ -129,7 +131,9 @@ describe('the Upload page', () => {
     await expect(visiblePage().$('ul')).toHaveText(expect.stringContaining('не вошли в портал'))
     await visiblePage().$('button=Скрыть').click()
     await expect(visiblePage().$('ul')).not.toBeExisting()
-    for (const name of pictureNames) await expect(portalCell(name)).toHaveText('')
+    // each file shows the failure in its portal cell and none is marked filled
+    for (const name of pictureNames) await expect(portalCell(name)).toHaveText(expect.stringContaining('не вошли в портал'))
+    await expectText('Заполнено 0 из 2')
     // the portal stays open on its sign-in page for the user
     expect((await portalHandles()).length).toBe(1)
     await screenshot('upload-portal-error')
