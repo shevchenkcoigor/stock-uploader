@@ -18,6 +18,8 @@ const row: FileRow = {
   keywords: ['k'],
   category: '',
   contentType: 'photo',
+  generativeAi: true,
+  fictional: true,
   status: 'review',
   error: null,
   updatedAt: '',

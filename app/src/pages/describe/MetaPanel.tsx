@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { StatusChip } from '../../components/StatusChip'
 import { TagEditor } from '../../components/TagEditor'
-import { filesApi, type ContentType, type FileRow, type ModelChoice } from '../../lib/api'
+import { filesApi, type AiTicks, type ContentType, type FileRow, type ModelChoice } from '../../lib/api'
 import { CATEGORY_OPTIONS } from '../../lib/categories'
 import { CONTENT_TYPE_OPTIONS } from '../../lib/contentTypes'
 import { viewOf } from '../../lib/status'
@@ -16,8 +16,10 @@ interface Draft {
   keywords: string[] | null
   category: string | null
   contentType: ContentType | null
+  generativeAi: boolean | null
+  fictional: boolean | null
 }
-const NO_DRAFT: Draft = { title: null, keywords: null, category: null, contentType: null }
+const NO_DRAFT: Draft = { title: null, keywords: null, category: null, contentType: null, generativeAi: null, fictional: null }
 
 function Preview({ path }: { path: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined)
@@ -50,7 +52,7 @@ interface Props {
   dims: Dimensions
   hasPrev: boolean
   hasNext: boolean
-  onSave: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null) => void
+  onSave: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null, ticks: AiTicks) => void
   onStatus: (filename: string, status: string) => void
   onApprove: (filename: string) => void
   onStep: (delta: number) => void
@@ -79,6 +81,8 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
       keywords: null,
       category: null,
       contentType: null,
+      generativeAi: null,
+      fictional: null,
     }))
   }
 
@@ -86,14 +90,20 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
   const keywords = draft.keywords ?? row?.keywords ?? []
   const category = draft.category ?? row?.category ?? ''
   const contentType = draft.contentType ?? row?.contentType ?? 'photo'
+  const generativeAi = draft.generativeAi ?? row?.generativeAi ?? true
+  const fictional = draft.fictional ?? row?.fictional ?? true
 
   const commit = (next: Partial<Draft>) => {
     if (!row) return
     window.clearTimeout(timer.current)
     timer.current = undefined
     const merged = { ...draft, ...next }
-    setDraft(merged)
-    onSave(row.filename, (merged.title ?? row.title).trim(), merged.keywords ?? row.keywords, merged.category ?? row.category, merged.contentType)
+    // A tick makes the backend add or remove the title label: the card then shows the stored title, not the typed one.
+    setDraft('generativeAi' in next || 'fictional' in next ? { ...merged, title: null } : merged)
+    onSave(row.filename, (merged.title ?? row.title).trim(), merged.keywords ?? row.keywords, merged.category ?? row.category, merged.contentType, {
+      ...(merged.generativeAi !== null && { generativeAi: merged.generativeAi }),
+      ...(merged.fictional !== null && { fictional: merged.fictional }),
+    })
   }
   useEffect(() => {
     commitRef.current = () => commit({})
@@ -184,6 +194,26 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
             </option>
           ))}
         </select>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            disabled={disabled}
+            checked={generativeAi}
+            onChange={(event) => commit({ generativeAi: event.target.checked })}
+            className="size-4 accent-accent"
+          />
+          Generative AI
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            disabled={disabled || !generativeAi}
+            checked={generativeAi && fictional}
+            onChange={(event) => commit({ fictional: event.target.checked })}
+            className="size-4 accent-accent"
+          />
+          Вымышленные люди и объекты
+        </label>
         <span className={fieldLabel}>Статус</span>
         <select
           value={row?.status ?? ''}

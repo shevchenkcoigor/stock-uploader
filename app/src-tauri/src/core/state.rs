@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS files (
     root TEXT NOT NULL DEFAULT '',
     people_visible INTEGER NOT NULL DEFAULT 0,
     content_type TEXT NOT NULL DEFAULT '',
+    generative_ai INTEGER NOT NULL DEFAULT 1,
+    fictional INTEGER NOT NULL DEFAULT 1,
     title TEXT NOT NULL DEFAULT '',
     keywords TEXT NOT NULL DEFAULT '[]',
     category TEXT NOT NULL DEFAULT '',
@@ -123,6 +125,9 @@ fn add_missing_columns(conn: &Connection) -> AppResult<()> {
         ("root", "TEXT NOT NULL DEFAULT ''"),
         ("people_visible", "INTEGER NOT NULL DEFAULT 0"),
         ("content_type", "TEXT NOT NULL DEFAULT ''"),
+        // the portal's AI ticks, per file; fictional only counts while generative_ai is on
+        ("generative_ai", "INTEGER NOT NULL DEFAULT 1"),
+        ("fictional", "INTEGER NOT NULL DEFAULT 1"),
         // the prepared copy that is uploaded, and a fingerprint of the metadata embedded in it
         ("export_path", "TEXT NOT NULL DEFAULT ''"),
         ("embedded_hash", "TEXT NOT NULL DEFAULT ''"),
@@ -416,6 +421,10 @@ pub struct FileRow {
     pub category: String,
     /// `photo` or `illustration`.
     pub content_type: String,
+    /// The portal's «created using generative AI» tick; the title carries the AI label while it is on.
+    pub generative_ai: bool,
+    /// The portal's «people and property are fictional» tick; meaningful only with `generative_ai`.
+    pub fictional: bool,
     pub status: String,
     pub error: Option<String>,
     pub updated_at: String,
@@ -423,7 +432,8 @@ pub struct FileRow {
 
 pub fn files_to_describe(conn: &Connection) -> AppResult<Vec<FileRow>> {
     let mut stmt = conn.prepare(
-        "SELECT filename, path, size, title, keywords, category, status, error, updated_at, content_type
+        "SELECT filename, path, size, title, keywords, category, status, error, updated_at, content_type,
+                generative_ai, fictional
          FROM files WHERE status IN (?, ?, ?, ?, ?) ORDER BY id",
     )?;
     let rows = stmt
@@ -447,11 +457,37 @@ pub fn files_to_describe(conn: &Connection) -> AppResult<Vec<FileRow>> {
                     error: row.get(7)?,
                     updated_at: row.get(8)?,
                     content_type: effective_content_type(&row.get::<_, String>(9)?).to_string(),
+                    generative_ai: row.get(10)?,
+                    fictional: row.get(11)?,
                 })
             },
         )?
         .collect::<Result<_, _>>()?;
     Ok(rows)
+}
+
+/// Changes to the AI ticks of a file; `None` leaves a tick as it is. When `generative_ai` actually changes, the title
+/// gets `label` appended (tick on) or stripped (tick off).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AiEdit<'a> {
+    pub generative_ai: Option<bool>,
+    pub fictional: Option<bool>,
+    pub label: &'a str,
+}
+
+impl AiEdit<'_> {
+    fn is_empty(&self) -> bool {
+        self.generative_ai.is_none() && self.fictional.is_none()
+    }
+
+    /// The title after the tick changed from `was`; unchanged when the tick is not part of the edit or is the same.
+    fn retitle(&self, title: &str, was: bool) -> String {
+        match self.generative_ai {
+            Some(true) if !was => super::metadata::with_ai_label(title, self.label),
+            Some(false) if was => super::metadata::without_ai_label(title, self.label),
+            _ => title.to_string(),
+        }
+    }
 }
 
 /// Saves a person's edit. A file waiting for metadata becomes pending once it has a title and keywords.
@@ -463,11 +499,17 @@ pub fn update_metadata(
     keywords: &[String],
     category: &str,
     content_type: Option<&str>,
+    ai: AiEdit,
 ) -> AppResult<bool> {
     check_content_type(content_type)?;
     let keywords = keywords_json(keywords);
+    let was: Option<bool> = conn
+        .query_row("SELECT generative_ai FROM files WHERE filename = ?", [filename], |row| row.get(0))
+        .optional()?;
+    let title = &ai.retitle(title, was.unwrap_or(true));
     let changed = conn.execute(
-        "UPDATE files SET title = ?, keywords = ?, category = ?, content_type = COALESCE(?, content_type), updated_at = ?,
+        "UPDATE files SET title = ?, keywords = ?, category = ?, content_type = COALESCE(?, content_type),
+         generative_ai = COALESCE(?, generative_ai), fictional = COALESCE(?, fictional), updated_at = ?,
          status = CASE WHEN status = ? AND ? != '' AND ? != '[]' THEN ? ELSE status END
          WHERE filename = ? AND status IN (?, ?, ?, ?, ?)",
         params![
@@ -475,6 +517,8 @@ pub fn update_metadata(
             keywords,
             category,
             content_type,
+            ai.generative_ai,
+            ai.fictional,
             now(),
             NEEDS_METADATA,
             title,
@@ -491,18 +535,19 @@ pub fn update_metadata(
     Ok(changed > 0)
 }
 
-/// Adds one keyword to, and/or sets the category and/or the File type of, several files; returns how many were
-/// touched. The keyword is appended (never twice, at most MAX_KEYWORDS), the category and type replace the old ones.
+/// Adds one keyword to, and/or sets the category, the File type and/or the AI ticks of, several files; returns how many
+/// were touched. The keyword is appended (never twice, at most MAX_KEYWORDS), the category and type replace the old ones.
 pub fn bulk_edit(
     conn: &Connection,
     filenames: &[String],
     tag: &str,
     category: Option<&str>,
     content_type: Option<&str>,
+    ai: AiEdit,
 ) -> AppResult<usize> {
     check_content_type(content_type)?;
     let tag = tag.trim();
-    if filenames.is_empty() || (tag.is_empty() && category.is_none() && content_type.is_none()) {
+    if filenames.is_empty() || (tag.is_empty() && category.is_none() && content_type.is_none() && ai.is_empty()) {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
@@ -528,7 +573,7 @@ pub fn bulk_edit(
         {
             keywords.push(tag.to_string());
         }
-        update_metadata(&tx, filename, &title, &keywords, category.unwrap_or(&old_category), content_type)?;
+        update_metadata(&tx, filename, &title, &keywords, category.unwrap_or(&old_category), content_type, ai)?;
         changed += 1;
     }
     tx.commit()?;
@@ -651,6 +696,14 @@ pub fn set_metadata(conn: &Connection, path: &Path, data: &Generated, redo: bool
     Ok(())
 }
 
+/// The file's «generative AI» tick; on for an unknown file.
+pub fn generative_ai_of(conn: &Connection, path: &Path) -> AppResult<bool> {
+    let flag = conn
+        .query_row("SELECT generative_ai FROM files WHERE path = ?", [path.to_string_lossy()], |row| row.get(0))
+        .optional()?;
+    Ok(flag.unwrap_or(true))
+}
+
 pub fn record_error(conn: &Connection, path: &Path, error: &str) -> AppResult<()> {
     conn.execute(
         "UPDATE files SET error = ?, updated_at = ? WHERE path = ?",
@@ -707,11 +760,30 @@ pub fn pending_files(conn: &Connection) -> AppResult<Vec<UploadFile>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// `(flat file name, category code, File type)` of every uploaded file, in scan order.
-pub fn uploaded_categories(conn: &Connection) -> AppResult<Vec<(String, String, String)>> {
-    let mut stmt = conn.prepare("SELECT filename, category, content_type FROM files WHERE status = ? ORDER BY id")?;
+/// What the portal fill needs to know about an uploaded file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedFile {
+    /// Flat SFTP name.
+    pub name: String,
+    pub category: String,
+    pub content_type: String,
+    pub generative_ai: bool,
+    pub fictional: bool,
+}
+
+/// Every uploaded file, in scan order.
+pub fn uploaded_categories(conn: &Connection) -> AppResult<Vec<UploadedFile>> {
+    let mut stmt = conn.prepare(
+        "SELECT filename, category, content_type, generative_ai, fictional FROM files WHERE status = ? ORDER BY id",
+    )?;
     let rows = stmt.query_map(params![UPLOADED], |row| {
-        Ok((row.get(0)?, row.get(1)?, effective_content_type(&row.get::<_, String>(2)?).to_string()))
+        Ok(UploadedFile {
+            name: row.get(0)?,
+            category: row.get(1)?,
+            content_type: effective_content_type(&row.get::<_, String>(2)?).to_string(),
+            generative_ai: row.get(3)?,
+            fictional: row.get(4)?,
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

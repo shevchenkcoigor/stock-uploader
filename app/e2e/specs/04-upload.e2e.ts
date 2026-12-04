@@ -1,10 +1,11 @@
 // The Upload page against the local SFTP server: progress bars, the per-file and select-all checkboxes, marking
-// files as submitted, the «Портал» column and the summary of a failed portal fill.
+// files as submitted, the «Портал» column and the summary of the portal fill that follows an upload and fails.
 import { $$, browser, expect } from '@wdio/globals'
 import { pictureNames } from '../environment.ts'
 import { startSftpServer, type SftpServer } from '../sftp-server.ts'
 import {
   button,
+  cancelFill,
   expectNoPageErrors,
   expectText,
   field,
@@ -77,6 +78,8 @@ describe('the Upload page', () => {
       expect({ label, values }).toEqual({ label, values: [...values].sort((a, b) => a - b) })
       expect({ label, last: values[values.length - 1] }).toEqual({ label, last: 100 })
     }
+    // no portal lists the files in this spec: the fill that follows the upload only waits, so it is cancelled
+    await cancelFill()
     expect(statuses()).toEqual(['uploaded', 'uploaded'])
   })
 
@@ -101,16 +104,13 @@ describe('the Upload page', () => {
     await expect(fileBox(FIRST)).not.toBeSelected()
   })
 
-  it('keeps the Generative AI options of the portal fill consistent', async () => {
-    // fresh lookups: a chain kept in a constant here resolved to the neighbouring checkbox on every platform
-    const ai = () => field('Generative AI')
-    const fictional = () => field('Вымышленные люди и объекты')
-    await expect(ai()).toBeSelected()
-    await expect(fictional()).toBeEnabled()
-    await ai().click()
-    await expect(fictional()).toBeDisabled()
-    await ai().click()
-    await expect(fictional()).toBeEnabled()
+  it('has no portal ticks or fill button, and the cancelled fill marks no file', async () => {
+    // the ticks are per file, in the Describe card; the fill runs by itself after an upload
+    await expect(button('Заполнить')).not.toBeExisting()
+    await expect(field('Generative AI')).not.toBeExisting()
+    for (const name of pictureNames) await expect(portalCell(name)).not.toHaveText(expect.stringContaining('заполнен'))
+    expect(statuses()).toEqual(['uploaded', 'uploaded'])
+    await screenshot('upload-portal-error')
   })
 
   it('marks only the ticked files as submitted, one at a time', async () => {

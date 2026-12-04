@@ -10,6 +10,7 @@ import {
   doubleClick,
   expectNoPageErrors,
   expectText,
+  field,
   fileCalls,
   panel,
   rowNames,
@@ -80,6 +81,65 @@ describe('the Describe page', () => {
     await expect(rowOf(FIRST)).toHaveAttribute('aria-selected', 'true')
     await expect(panel().$$('input')[0]).toHaveValue(`${described.title} Generative AI`)
     await expect(panel().$('button=След →')).toBeDisabled()
+  })
+
+  it('has per-file portal ticks in the card; fictional needs Generative AI, and the title label follows', async () => {
+    await nameCell(FIRST).click()
+    const ai = () => field('Generative AI')
+    const fictional = () => field('Вымышленные люди и объекты')
+    const stored = () => storedFiles().find((file) => file.filename === FIRST)
+    await expect(ai()).toBeSelected()
+    await expect(fictional()).toBeSelected()
+    await expect(fictional()).toBeEnabled()
+
+    await ai().click()
+    await expect(fictional()).toBeDisabled()
+    await browser.waitUntil(() => stored()?.generativeAi === false)
+    // the label of the Settings is taken off the title, and the card shows the stored title
+    await expect(panel().$$('input')[0]).toHaveValue(described.title)
+    expect(stored()?.title).toBe(described.title)
+
+    await ai().click()
+    await expect(fictional()).toBeEnabled()
+    await browser.waitUntil(() => stored()?.generativeAi === true)
+    await expect(panel().$$('input')[0]).toHaveValue(`${described.title} Generative AI`)
+
+    await fictional().click()
+    await browser.waitUntil(() => stored()?.fictional === false)
+    await fictional().click()
+    await browser.waitUntil(() => stored()?.fictional === true)
+    await screenshot('describe-ticks')
+  })
+
+  it('a typed title does not outlive a tick: the card and the database show the retitled one, both ways', async () => {
+    await nameCell(FIRST).click()
+    const titleInput = () => panel().$$('input')[0]
+    const stored = () => storedFiles().find((file) => file.filename === FIRST)
+    const base = described.title
+    await expect(field('Generative AI')).toBeSelected()
+
+    await titleInput().setValue(`${base} typed`)
+    await field('Generative AI').click() // off: no label
+    await browser.waitUntil(() => stored()?.generativeAi === false)
+    await expect(titleInput()).toHaveValue(`${base} typed`)
+    expect(stored()?.title).toBe(`${base} typed`)
+
+    await titleInput().setValue(`${base} again`)
+    await field('Generative AI').click() // on: label added
+    await browser.waitUntil(() => stored()?.generativeAi === true)
+    await expect(titleInput()).toHaveValue(`${base} again Generative AI`)
+    expect(stored()?.title).toBe(`${base} again Generative AI`)
+    // the next autosave must not bring the stale typed text back
+    await browser.pause(1_000)
+    expect(stored()?.title).toBe(`${base} again Generative AI`)
+
+    // back to the original title for the later cases
+    await titleInput().setValue(`${base} Generative AI`)
+    await field('Вымышленные люди и объекты').click()
+    await browser.waitUntil(() => stored()?.fictional === false)
+    await field('Вымышленные люди и объекты').click()
+    await browser.waitUntil(() => stored()?.fictional === true)
+    await browser.waitUntil(() => stored()?.title === `${base} Generative AI`)
   })
 
   it('opens the image on a double click, but a double click on a cell edits it instead', async () => {
@@ -167,6 +227,25 @@ describe('the Describe page', () => {
       await expect(typeSelect(name)).toHaveValue('illustration')
       await expect(categorySelect(name)).toHaveValue(BULK_CATEGORY)
     }
+  })
+
+  it('turns the AI ticks of the marked files off and on at once, with the title labels', async () => {
+    // both files are still marked by the previous case
+    await expect(bulkBar()).toHaveText(expect.stringContaining('Выбрано 2'))
+    const [, , , generativeAi, fictional] = await bulkBar().$$('select')
+    await choose(generativeAi, 'off')
+    await choose(fictional, 'off')
+    await button('Пометить').click()
+    await expectText('Изменено файлов: 2 из 2')
+    await browser.waitUntil(() => storedFiles().every((file) => !file.generativeAi && !file.fictional))
+    for (const file of storedFiles()) expect(file.title).not.toContain('Generative AI')
+
+    await choose(generativeAi, 'on')
+    await choose(fictional, 'on')
+    await button('Пометить').click()
+    await browser.waitUntil(() => storedFiles().every((file) => file.generativeAi && file.fictional))
+    for (const file of storedFiles()) expect(file.title.endsWith('Generative AI')).toBe(true)
+    await markAll().click() // clear the marks again
   })
 
   it('saves the file type of one file from its row and from its card', async () => {

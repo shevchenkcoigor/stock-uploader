@@ -145,7 +145,6 @@ export function UploadPage({ active }: PageProps) {
   const [doneCount, setDoneCount] = useState(0)
   const [sort, setSort] = useState<{ field: UploadSort; descending: boolean }>({ field: 'status', descending: false })
   const [page, setPage] = useState(0)
-  const [fill, setFill] = useState({ generativeAi: true, fictional: true })
   const [waitStatus, setWaitStatus] = useState('')
   const [filling, setFilling] = useState(false)
   // portal fill state per file (flat SFTP name): spinner, tick or cross
@@ -157,8 +156,8 @@ export function UploadPage({ active }: PageProps) {
   // uploaded files ticked in the list, to be marked submitted one by one
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [fillEmpty, setFillEmpty] = useState(false)
-  // what the last run was for: how many uploaded files and which, so the counter drops when the list changes
-  const [fillRun, setFillRun] = useState<{ total: number; signature: string } | null>(null)
+  // what the last fill was for: how many files, shown as a counter while any file can still be marked
+  const [fillRun, setFillRun] = useState<{ total: number } | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
 
   // the portal is shown inside the window, under the table; it is only on screen while this page is
@@ -240,6 +239,7 @@ export function UploadPage({ active }: PageProps) {
     setRunning(true)
     setRunId((id) => id + 1)
     setCurrent(null)
+    let finished = false
     try {
       say('Готовлю файлы: вшиваю название и ключевые слова…')
       const trouble = prepareTrouble(await uploadApi.prepare())
@@ -266,6 +266,8 @@ export function UploadPage({ active }: PageProps) {
         const parts = [`Загружено: ${report.uploaded} из ${report.total}, ошибок: ${failed}`]
         if (report.stopped) parts.push('приостановлено')
         say(parts.join(' · '), failed > 0)
+        // a paused upload is the user stopping: no fill follows it
+        finished = !report.stopped
       }
     } catch (reason) {
       say(`ОШИБКА: ${reason}`, true)
@@ -274,31 +276,36 @@ export function UploadPage({ active }: PageProps) {
       setCurrent(null)
       window.dispatchEvent(new Event(DATA_CHANGED_EVENT))
     }
+    // The portal fill follows an upload that ran to its end, for every file on SFTP that is not filled yet:
+    // this also retries a fill that failed, was cancelled or found the portal closed.
+    if (!finished) return
+    const names = await uploadApi
+      .queue()
+      .then((queue) => {
+        setFiles(queue)
+        return queue.filter((file) => file.status === 'uploaded').map((file) => file.filename)
+      })
+      .catch(() => [])
+    if (names.length > 0) await fillPortal(names)
   }
 
-  // the portal fill takes `uploaded` files only; «mark submitted» also takes the `filled` ones
-  const uploadedNames = useMemo(() => files.filter((file) => file.status === 'uploaded').map((file) => file.filename), [files])
+  // «mark submitted» takes the `uploaded` files and the `filled` ones
   const markableNames = useMemo(
     () => files.filter((file) => file.status === 'uploaded' || file.status === 'filled').map((file) => file.filename),
     [files],
   )
   const markableSet = useMemo(() => new Set(markableNames), [markableNames])
-  // a saved fill turns files `filled`, so the counter follows the whole list of markable files
-  const uploadedSignature = markableNames.join('\n')
   const filledCount = useMemo(
     () => Array.from(fileFill.values()).filter((state) => state.status === 'done' && !state.skipped).length,
     [fileFill],
   )
   const skippedNames = useMemo(() => Array.from(fileFill, ([name, state]) => (state.skipped ? name : '')).filter(Boolean), [fileFill])
   const chosen = useMemo(() => stillUploaded(selected, markableNames), [selected, markableNames])
-  const fillLabel =
-    fillRun && (filling || fillRun.signature === uploadedSignature)
-      ? `Заполнено ${filledCount} из ${fillRun.total}`
-      : 'Заполнить'
+  const fillLabel = fillRun && (filling || markableNames.length > 0) ? `Заполнено ${filledCount} из ${fillRun.total}` : ''
 
   // the backend fills in the visible portal; a closed panel is opened for the fill and closed after it, unless the
   // portal asks for a sign-in (then it stays open for it). This only asks for it and shows what came back
-  const fillPortal = async () => {
+  const fillPortal = async (names: string[]) => {
     // a panel that is sinking counts as closed: it is kept and used, and closed again after the fill
     const openedHere = !portalShown || portalClosing
     panelFailed.current = false
@@ -310,14 +317,14 @@ export function UploadPage({ active }: PageProps) {
     }
     let signIn = false
     setFilling(true)
-    setFillRun({ total: uploadedNames.length, signature: uploadedSignature })
+    setFillRun({ total: names.length })
     setFileFill(new Map())
     setFillErrors([])
     setErrorsOpen(false)
     setFillEmpty(false)
     setWaitStatus('')
     try {
-      const groups = await uploadApi.fillPortalUploaded({ ...fill, save: true, fictional: fill.generativeAi && fill.fictional, waitMinutes: PORTAL_WAIT_MINUTES })
+      const groups = await uploadApi.fillPortalUploaded({ files: names, save: true, waitMinutes: PORTAL_WAIT_MINUTES })
       // the final result settles every file, also when an event was missed
       setFileFill((now) => groups.reduce((acc, group) => withGroup(acc, group), now))
       const issues = groups.filter((group) => group.status === 'error').map(({ category, contentType, error }) => ({ category, contentType, error }))
@@ -423,7 +430,9 @@ export function UploadPage({ active }: PageProps) {
   const shownPage = Math.min(page, Math.max(0, Math.ceil(ordered.length / PAGE_SIZE) - 1))
   const visible = ordered.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE)
   const waiting = totals.done < totals.total
-  const hint = uploadHint(totals)
+  // files on SFTP that the portal has not filled yet: «Загрузить» then only fills the portal
+  const toFill = files.some((file) => file.status === 'uploaded')
+  const hint = !waiting && toFill ? 'Все файлы уже на SFTP: будет заполнен портал' : uploadHint(totals)
 
   const sortBy = (field: UploadSort) => {
     setSort((now) => ({ field, descending: now.field === field && !now.descending }))
@@ -450,7 +459,7 @@ export function UploadPage({ active }: PageProps) {
             </button>
             <button
               type="button"
-              disabled={running || !waiting}
+              disabled={running || filling || (!waiting && !toFill)}
               title={hint}
               onClick={() => void run()}
               className="h-8 rounded-md bg-accent px-4 text-sm font-medium text-accent-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50"
@@ -460,29 +469,15 @@ export function UploadPage({ active }: PageProps) {
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 text-sm">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="font-medium">Портал</span>
-            <label className="flex items-center gap-1" title="Отметить «Created using generative AI tools» у каждой группы">
-              <input type="checkbox" checked={fill.generativeAi} onChange={(event) => setFill({ ...fill, generativeAi: event.target.checked })} />
-              Generative AI
-            </label>
-            <label className="flex items-center gap-1" title="Отметить «People and Property are fictional»; нужен Generative AI">
-              <input type="checkbox" disabled={!fill.generativeAi} checked={fill.generativeAi && fill.fictional} onChange={(event) => setFill({ ...fill, fictional: event.target.checked })} />
-              Вымышленные люди и объекты
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <button type="button" data-testid="fill-portal" className={secondary} disabled={filling} title="Откроет панель портала на время заполнения и закроет её после; заполнит все загруженные файлы по категориям, без отправки на проверку" onClick={() => void fillPortal()}>
-              {fillLabel}
+        {filling && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            <span>{fillLabel}</span>
+            <button type="button" className={secondary} onClick={() => void uploadApi.cancelPortalFill()}>
+              Отмена
             </button>
-            {filling && (
-              <button type="button" className={secondary} onClick={() => void uploadApi.cancelPortalFill()}>
-                Отмена
-              </button>
-            )}
           </div>
-        </div>
+        )}
+        {!filling && fillLabel && <p className="text-sm text-ink-muted">{fillLabel}</p>}
         {filling && waitStatus && (
           <p aria-live="polite" className="select-text break-words text-xs text-ink-muted">
             {waitStatus}

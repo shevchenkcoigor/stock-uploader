@@ -161,6 +161,8 @@ export interface UploadReport {
   /** Why nothing was sent: the server's key has changed and has to be accepted first. */
   hostKey: HostKeyPrompt | null
   stopped: boolean
+  /** Flat SFTP names sent successfully in this run. */
+  uploadedFiles: string[]
 }
 
 export interface UploadProgress {
@@ -202,8 +204,8 @@ export const uploadApi = {
   markFilesSubmitted: (filenames: string[]) => invoke<SubmittedReport>('upload_mark_files_submitted', { filenames }),
   openPortal: () => invoke<void>('portal_open'),
   fillPortal: (options: PortalFillOptions) => invoke<PortalFillResult>('portal_fill', { ...options }),
-  /** Fills every uploaded file in the portal by its own category, one result per category. */
-  fillPortalUploaded: (options: { generativeAi: boolean; fictional: boolean; save: boolean; waitMinutes: number }) =>
+  /** Fills uploaded files in the portal by their own category and ticks, one result per group. `files` limits it to those flat names. */
+  fillPortalUploaded: (options: { files?: string[] | null; save: boolean; waitMinutes: number }) =>
     invoke<PortalGroupResult[]>('portal_fill_uploaded', { ...options }),
   /** Stops a running fill, including the wait for the files to appear in the portal. */
   cancelPortalFill: () => invoke<void>('portal_fill_cancel'),
@@ -297,9 +299,19 @@ export interface FileRow {
   keywords: string[]
   category: string
   contentType: ContentType
+  /** «Created using generative AI» tick of this file. */
+  generativeAi: boolean
+  /** «People and Property are fictional»; counts only while `generativeAi` is true. */
+  fictional: boolean
   status: string
   error: string | null
   updatedAt: string
+}
+
+/** Per-file portal ticks to change; a missing one stays as it is. */
+export interface AiTicks {
+  generativeAi?: boolean
+  fictional?: boolean
 }
 
 export interface ApproveReport {
@@ -314,10 +326,40 @@ export interface BulkResult {
 export const describeApi = {
   files: () => invoke<FileRow[]>('describe_files'),
   /** False when the file is final (submitted) or not editable. */
-  save: (filename: string, title: string, keywords: string[], category: string, contentType: ContentType | null = null) =>
-    invoke<boolean>('save_metadata', { filename, title, keywords, category, contentType }),
-  bulk: (names: string[], tag: string, category: string | null, contentType: ContentType | null, status: string | null) =>
-    invoke<BulkResult>('bulk_apply', { names, tag, category, contentType, status }),
+  save: (
+    filename: string,
+    title: string,
+    keywords: string[],
+    category: string,
+    contentType: ContentType | null = null,
+    ticks: AiTicks = {},
+  ) =>
+    invoke<boolean>('save_metadata', {
+      filename,
+      title,
+      keywords,
+      category,
+      contentType,
+      generativeAi: ticks.generativeAi ?? null,
+      fictional: ticks.fictional ?? null,
+    }),
+  bulk: (
+    names: string[],
+    tag: string,
+    category: string | null,
+    contentType: ContentType | null,
+    status: string | null,
+    ticks: AiTicks = {},
+  ) =>
+    invoke<BulkResult>('bulk_apply', {
+      names,
+      tag,
+      category,
+      contentType,
+      status,
+      generativeAi: ticks.generativeAi ?? null,
+      fictional: ticks.fictional ?? null,
+    }),
   setStatus: (names: string[], status: string) => invoke<ApproveReport>('set_files_status', { names, status }),
   approve: (names: string[] | null) => invoke<ApproveReport>('approve_files', { names }),
   imageSizes: (paths: string[]) => invoke<Array<[number, number]>>('image_sizes', { paths }),

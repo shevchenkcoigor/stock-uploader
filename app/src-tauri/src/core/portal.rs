@@ -38,44 +38,73 @@ pub struct CategoryGroup {
     pub category: String,
     /// `photo` or `illustration`.
     pub content_type: String,
+    /// The «generative AI» tick of every file in the group.
+    pub generative_ai: bool,
+    /// The «fictional people and property» tick; false whenever `generative_ai` is.
+    pub fictional: bool,
     pub files: Vec<String>,
 }
 
-/// Groups `(flat file name, stored category code, File type)` triples by the portal's category label and type,
-/// in order of first appearance. Files without a known category go last in one group with an empty label
+/// One file as the portal grouping sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct FillFile<'a> {
+    /// Flat SFTP name.
+    pub name: &'a str,
+    /// Stored category code.
+    pub category: &'a str,
+    /// Stored File type.
+    pub content_type: &'a str,
+    pub generative_ai: bool,
+    /// As stored: only counts while `generative_ai` is on.
+    pub fictional: bool,
+}
+
+/// Groups files by the portal's category label, File type and AI ticks, in order of first appearance. Fictional only
+/// counts with generative AI. Files without a known category go last, one group per tick pair, with an empty label
 /// (their type is the default).
-pub fn group_by_category<'a>(files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Vec<CategoryGroup> {
+pub fn group_by_category<'a>(files: impl IntoIterator<Item = FillFile<'a>>) -> Vec<CategoryGroup> {
     let mut groups: Vec<CategoryGroup> = Vec::new();
-    let mut missing = Vec::new();
-    for (name, code, content_type) in files {
-        let Some(label) = categories::category_name(code) else {
-            missing.push(name.to_string());
-            continue;
+    let mut missing: Vec<CategoryGroup> = Vec::new();
+    for file in files {
+        let (label, content_type, known) = match categories::category_name(file.category) {
+            Some(label) => (label, state::effective_content_type(file.content_type), true),
+            None => ("", state::DEFAULT_CONTENT_TYPE, false),
         };
-        let content_type = state::effective_content_type(content_type);
-        match groups.iter_mut().find(|group| group.category == label && group.content_type == content_type) {
-            Some(group) => group.files.push(name.to_string()),
-            None => groups.push(CategoryGroup {
+        let fictional = file.generative_ai && file.fictional;
+        let target = if known { &mut groups } else { &mut missing };
+        let found = target.iter_mut().find(|group| {
+            group.category == label
+                && group.content_type == content_type
+                && group.generative_ai == file.generative_ai
+                && group.fictional == fictional
+        });
+        match found {
+            Some(group) => group.files.push(file.name.to_string()),
+            None => target.push(CategoryGroup {
                 category: label.to_string(),
                 content_type: content_type.to_string(),
-                files: vec![name.to_string()],
+                generative_ai: file.generative_ai,
+                fictional,
+                files: vec![file.name.to_string()],
             }),
         }
     }
-    if !missing.is_empty() {
-        groups.push(CategoryGroup {
-            category: String::new(),
-            content_type: state::DEFAULT_CONTENT_TYPE.to_string(),
-            files: missing,
-        });
-    }
+    groups.extend(missing);
     groups
 }
 
-/// Groups the files with status `uploaded` by category and File type; reads only.
-pub fn uploaded_groups(conn: &Connection) -> AppResult<Vec<CategoryGroup>> {
+/// Groups the files with status `uploaded` by category, File type and AI ticks; with `only` just those flat names.
+/// Reads only.
+pub fn uploaded_groups(conn: &Connection, only: Option<&[String]>) -> AppResult<Vec<CategoryGroup>> {
     let rows = state::uploaded_categories(conn)?;
-    Ok(group_by_category(rows.iter().map(|(name, code, kind)| (name.as_str(), code.as_str(), kind.as_str()))))
+    let wanted = |name: &str| only.is_none_or(|names| names.iter().any(|candidate| candidate == name));
+    Ok(group_by_category(rows.iter().filter(|row| wanted(&row.name)).map(|row| FillFile {
+        name: &row.name,
+        category: &row.category,
+        content_type: &row.content_type,
+        generative_ai: row.generative_ai,
+        fictional: row.fictional,
+    })))
 }
 
 /// The JS call that starts the script; the options are JSON-encoded, never spliced in as text.
@@ -838,15 +867,84 @@ mod tests {
         assert_eq!(back["skipMissing"], true);
     }
 
+    /// Files with both AI ticks on.
+    fn tuples<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Vec<FillFile<'a>> {
+        rows.into_iter()
+            .map(|(name, category, content_type)| FillFile {
+                name,
+                category,
+                content_type,
+                generative_ai: true,
+                fictional: true,
+            })
+            .collect()
+    }
+
+    fn flagged(name: &str, generative_ai: bool, fictional: bool) -> FillFile<'_> {
+        FillFile { name, category: "7", content_type: "photo", generative_ai, fictional }
+    }
+
+    #[test]
+    fn groups_split_by_ai_ticks_and_fictional_needs_generative_ai() {
+        let groups = group_by_category([
+            flagged("a.jpg", true, true),
+            flagged("b.jpg", true, false),
+            flagged("c.jpg", false, true),
+            flagged("d.jpg", false, false),
+            flagged("e.jpg", true, true),
+        ]);
+        let shape: Vec<(bool, bool, Vec<&str>)> = groups
+            .iter()
+            .map(|g| (g.generative_ai, g.fictional, g.files.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (true, true, vec!["a.jpg", "e.jpg"]),
+                (true, false, vec!["b.jpg"]),
+                (false, false, vec!["c.jpg", "d.jpg"])
+            ]
+        );
+    }
+
+    #[test]
+    fn files_filter_keeps_only_named_uploaded_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = state::open_db(&dir.path().join("state.db")).unwrap();
+        for (name, status, ai) in
+            [("a.jpg", "uploaded", 1), ("b.jpg", "uploaded", 0), ("c.jpg", "filled", 1), ("d.jpg", "uploaded", 1)]
+        {
+            conn.execute(
+                "INSERT INTO files (path, filename, sha256, size, mtime_ns, root, status, category, generative_ai, updated_at) \
+                 VALUES (?1, ?1, 'h', 1, 1, '/r', ?2, '7', ?3, 'now')",
+                rusqlite::params![name, status, ai],
+            )
+            .unwrap();
+        }
+        let only = ["a.jpg", "b.jpg", "c.jpg"].map(String::from);
+        let groups = uploaded_groups(&conn, Some(&only)).unwrap();
+        let shape: Vec<(bool, Vec<&str>)> =
+            groups.iter().map(|g| (g.generative_ai, g.files.iter().map(String::as_str).collect())).collect();
+        // c.jpg is filled and d.jpg is not named: neither is included
+        assert_eq!(shape, [(true, vec!["a.jpg"]), (false, vec!["b.jpg"])]);
+        // a saved group still moves exactly its own files, whatever its ticks
+        assert_eq!(mark_group_filled(&conn, "Food", &groups[1].files, &[]).unwrap(), 1);
+        let left = uploaded_groups(&conn, None).unwrap();
+        assert_eq!(
+            left.iter().flat_map(|g| g.files.iter().map(String::as_str)).collect::<Vec<_>>(),
+            ["a.jpg", "d.jpg"]
+        );
+    }
+
     #[test]
     fn groups_by_category_in_first_seen_order_and_flags_missing() {
-        let groups = group_by_category([
+        let groups = group_by_category(tuples([
             ("a.jpg", "7", "photo"),
             ("b.jpg", "", "photo"),
             ("c.jpg", "1", ""),
             ("d.jpg", "7", "photo"),
             ("e.jpg", "99", "illustration"),
-        ]);
+        ]));
         let shape: Vec<(&str, Vec<&str>)> = groups
             .iter()
             .map(|group| (group.category.as_str(), group.files.iter().map(String::as_str).collect()))
@@ -857,12 +955,12 @@ mod tests {
 
     #[test]
     fn groups_by_category_and_content_type() {
-        let groups = group_by_category([
+        let groups = group_by_category(tuples([
             ("a.jpg", "7", "photo"),
             ("b.jpg", "7", "illustration"),
             ("c.jpg", "7", ""),
             ("d.jpg", "7", "illustration"),
-        ]);
+        ]));
         let shape: Vec<(&str, &str, Vec<&str>)> = groups
             .iter()
             .map(|g| (g.category.as_str(), g.content_type.as_str(), g.files.iter().map(String::as_str).collect()))
@@ -887,7 +985,7 @@ mod tests {
             )
             .unwrap();
         }
-        let groups = uploaded_groups(&conn).unwrap();
+        let groups = uploaded_groups(&conn, None).unwrap();
         assert_eq!(groups.len(), 2);
         assert_eq!((groups[0].category.as_str(), &groups[0].files[..]), ("Food", &["a.jpg".to_string()][..]));
         assert_eq!(groups[1].category, "");
@@ -920,7 +1018,7 @@ mod tests {
             .collect();
         assert_eq!(statuses, ["filled", "uploaded", "pending", "uploaded"]);
         // filled files are not refilled; the rest still are
-        let left = uploaded_groups(&conn).unwrap();
+        let left = uploaded_groups(&conn, None).unwrap();
         assert_eq!(left.iter().map(|g| g.files.len()).sum::<usize>(), 2);
         let logged: String =
             conn.query_row("SELECT message FROM events WHERE command = ?", [LOG_COMMAND], |r| r.get(0)).unwrap();

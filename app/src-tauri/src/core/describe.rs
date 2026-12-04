@@ -66,17 +66,21 @@ mod tests {
     #[test]
     fn an_edit_makes_a_new_file_pending_only_with_title_and_keywords() {
         let conn = db_with(&[("a.jpg", "needs_metadata", "", &[])]);
-        assert!(state::update_metadata(&conn, "a.jpg", "Fox", &[], "", None).unwrap());
+        assert!(state::update_metadata(&conn, "a.jpg", "Fox", &[], "", None, state::AiEdit::default()).unwrap());
         assert_eq!(status_of(&conn, "a.jpg"), "needs_metadata");
-        state::update_metadata(&conn, "a.jpg", "Fox", &names(&["fox"]), "1", None).unwrap();
+        state::update_metadata(&conn, "a.jpg", "Fox", &names(&["fox"]), "1", None, state::AiEdit::default()).unwrap();
         assert_eq!(status_of(&conn, "a.jpg"), "pending");
     }
 
     #[test]
     fn submitted_and_invalid_files_are_not_edited() {
         let conn = db_with(&[("s.jpg", "submitted", "T", &["k"]), ("i.jpg", "invalid", "", &[])]);
-        assert!(!state::update_metadata(&conn, "s.jpg", "New", &names(&["k"]), "", None).unwrap());
-        assert!(!state::update_metadata(&conn, "i.jpg", "New", &names(&["k"]), "", None).unwrap());
+        assert!(
+            !state::update_metadata(&conn, "s.jpg", "New", &names(&["k"]), "", None, state::AiEdit::default()).unwrap()
+        );
+        assert!(
+            !state::update_metadata(&conn, "i.jpg", "New", &names(&["k"]), "", None, state::AiEdit::default()).unwrap()
+        );
     }
 
     #[test]
@@ -86,13 +90,21 @@ mod tests {
             ("b.jpg", "pending", "T", &["tag"]),
             ("c.jpg", "submitted", "T", &["x"]),
         ]);
-        let touched = state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg", "c.jpg"]), "tag", Some("7"), None).unwrap();
+        let touched = state::bulk_edit(
+            &conn,
+            &names(&["a.jpg", "b.jpg", "c.jpg"]),
+            "tag",
+            Some("7"),
+            None,
+            state::AiEdit::default(),
+        )
+        .unwrap();
         assert_eq!(touched, 2);
         let rows = state::files_to_describe(&conn).unwrap();
         assert_eq!(rows[0].keywords, names(&["fox", "tag"]));
         assert_eq!(rows[1].keywords, names(&["tag"]));
         assert!(rows.iter().all(|row| row.category == "7"));
-        assert_eq!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, None).unwrap(), 0);
+        assert_eq!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, None, state::AiEdit::default()).unwrap(), 0);
     }
 
     #[test]
@@ -103,16 +115,40 @@ mod tests {
             state::files_to_describe(conn).unwrap().into_iter().map(|row| row.content_type).collect()
         };
         assert_eq!(kinds(&conn), ["photo", "photo"]);
-        assert!(state::update_metadata(&conn, "a.jpg", "T", &names(&["k"]), "", Some("illustration")).unwrap());
+        assert!(
+            state::update_metadata(
+                &conn,
+                "a.jpg",
+                "T",
+                &names(&["k"]),
+                "",
+                Some("illustration"),
+                state::AiEdit::default()
+            )
+            .unwrap()
+        );
         assert_eq!(kinds(&conn), ["illustration", "photo"]);
         // None leaves the type alone
-        state::update_metadata(&conn, "a.jpg", "T2", &names(&["k"]), "", None).unwrap();
+        state::update_metadata(&conn, "a.jpg", "T2", &names(&["k"]), "", None, state::AiEdit::default()).unwrap();
         assert_eq!(kinds(&conn), ["illustration", "photo"]);
-        let touched = state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg"]), "", None, Some("illustration")).unwrap();
+        let touched = state::bulk_edit(
+            &conn,
+            &names(&["a.jpg", "b.jpg"]),
+            "",
+            None,
+            Some("illustration"),
+            state::AiEdit::default(),
+        )
+        .unwrap();
         assert_eq!(touched, 2);
         assert_eq!(kinds(&conn), ["illustration", "illustration"]);
-        assert!(state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, Some("video")).is_err());
-        assert!(state::update_metadata(&conn, "a.jpg", "T", &names(&["k"]), "", Some("")).is_err());
+        assert!(
+            state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, Some("video"), state::AiEdit::default()).is_err()
+        );
+        assert!(
+            state::update_metadata(&conn, "a.jpg", "T", &names(&["k"]), "", Some(""), state::AiEdit::default())
+                .is_err()
+        );
         assert_eq!(kinds(&conn), ["illustration", "illustration"]);
     }
 
@@ -138,8 +174,14 @@ mod tests {
     fn filled_files_are_editable_like_uploaded_but_not_a_manual_target() {
         let conn = db_with(&[("f.jpg", "filled", "T", &["k"]), ("p.jpg", "pending", "T", &["k"])]);
         assert!(state::files_to_describe(&conn).unwrap().iter().any(|row| row.filename == "f.jpg"));
-        assert!(state::update_metadata(&conn, "f.jpg", "New", &names(&["k2"]), "7", None).unwrap());
-        assert_eq!(state::bulk_edit(&conn, &names(&["f.jpg"]), "tag", None, None).unwrap(), 1);
+        assert!(
+            state::update_metadata(&conn, "f.jpg", "New", &names(&["k2"]), "7", None, state::AiEdit::default())
+                .unwrap()
+        );
+        assert_eq!(
+            state::bulk_edit(&conn, &names(&["f.jpg"]), "tag", None, None, state::AiEdit::default()).unwrap(),
+            1
+        );
         assert_eq!(status_of(&conn, "f.jpg"), "filled");
         assert!(state::set_status(&conn, &names(&["p.jpg"]), "filled").is_err());
         assert_eq!(status_of(&conn, "p.jpg"), "pending");
@@ -157,5 +199,69 @@ mod tests {
         let message: String =
             conn.query_row("SELECT message FROM events ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_eq!(message, "approved 1 files (a.jpg)");
+    }
+
+    #[test]
+    fn new_files_default_to_both_ticks_on_and_old_databases_are_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, filename TEXT NOT NULL,
+                 sha256 TEXT NOT NULL, size INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '',
+                 keywords TEXT NOT NULL DEFAULT '[]', category TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
+                 error TEXT, updated_at TEXT NOT NULL);
+                 INSERT INTO files (path, filename, sha256, size, title, status, updated_at)
+                 VALUES ('/a.jpg', 'a.jpg', 'h', 1, 'Old title', 'pending', 'now');",
+            )
+            .unwrap();
+        }
+        let conn = state::open_db(&path).unwrap();
+        let rows = state::files_to_describe(&conn).unwrap();
+        assert_eq!((rows[0].title.as_str(), rows[0].generative_ai, rows[0].fictional), ("Old title", true, true));
+    }
+
+    fn title_and_flags(conn: &Connection, name: &str) -> (String, bool, bool) {
+        conn.query_row("SELECT title, generative_ai, fictional FROM files WHERE filename = ?", [name], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn toggling_generative_ai_removes_and_restores_the_title_label() {
+        let conn = db_with(&[("a.jpg", "pending", "Red fox Generative AI", &["fox"])]);
+        let ai = |on, fictional| state::AiEdit { generative_ai: on, fictional, label: "Generative AI" };
+        let save = |title: &str, ai| {
+            state::update_metadata(&conn, "a.jpg", title, &names(&["fox"]), "", None, ai).unwrap();
+        };
+        save("Red fox Generative AI", ai(Some(false), None));
+        assert_eq!(title_and_flags(&conn, "a.jpg"), ("Red fox".into(), false, true));
+        // the same value again leaves the title alone
+        save("Red fox", ai(Some(false), Some(false)));
+        assert_eq!(title_and_flags(&conn, "a.jpg"), ("Red fox".into(), false, false));
+        save("Red fox", ai(Some(true), None));
+        assert_eq!(title_and_flags(&conn, "a.jpg").0, "Red fox Generative AI");
+        // not part of the edit: nothing changes
+        save("Red fox Generative AI", state::AiEdit::default());
+        assert_eq!(title_and_flags(&conn, "a.jpg"), ("Red fox Generative AI".into(), true, false));
+    }
+
+    #[test]
+    fn bulk_edit_applies_the_ai_ticks_and_the_label() {
+        let conn = db_with(&[
+            ("a.jpg", "pending", "Fox Generative AI", &["k"]),
+            ("b.jpg", "review", "Owl", &["k"]),
+            ("s.jpg", "submitted", "Bear Generative AI", &["k"]),
+        ]);
+        let off = state::AiEdit { generative_ai: Some(false), fictional: None, label: "Generative AI" };
+        assert_eq!(state::bulk_edit(&conn, &names(&["a.jpg", "b.jpg", "s.jpg"]), "", None, None, off).unwrap(), 2);
+        assert_eq!(title_and_flags(&conn, "a.jpg"), ("Fox".into(), false, true));
+        assert_eq!(title_and_flags(&conn, "b.jpg"), ("Owl".into(), false, true));
+        assert_eq!(title_and_flags(&conn, "s.jpg"), ("Bear Generative AI".into(), true, true));
+        let on = state::AiEdit { generative_ai: Some(true), fictional: None, label: "Generative AI" };
+        state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, None, on).unwrap();
+        assert_eq!(title_and_flags(&conn, "a.jpg").0, "Fox Generative AI");
     }
 }

@@ -23,6 +23,8 @@ const file = (name: string, patch: Partial<FileRow> = {}): FileRow => ({
   keywords: [],
   category: '',
   contentType: 'photo',
+  generativeAi: true,
+  fictional: true,
   status: 'needs_metadata',
   error: null,
   updatedAt: '',

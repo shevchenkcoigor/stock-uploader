@@ -203,6 +203,7 @@ fn a_title_edited_after_preparing_blocks_the_upload_until_the_copy_is_refreshed(
         &keywords,
         "1",
         None,
+        state::AiEdit::default(),
     )
     .unwrap();
     let stale = upload_pending(&conn, connect_to(&server), &mut |_| {}, &|| false).unwrap();

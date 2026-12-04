@@ -100,7 +100,7 @@ pub fn with_ai_label(title: &str, label: &str) -> String {
 }
 
 /// The title minus the trailing AI label the tool adds itself, if it has one.
-fn without_ai_label(title: &str, label: &str) -> String {
+pub fn without_ai_label(title: &str, label: &str) -> String {
     let label = label.trim();
     let (title_chars, label_chars): (Vec<char>, Vec<char>) = (title.chars().collect(), label.chars().collect());
     let ends_with_label = !label.is_empty()

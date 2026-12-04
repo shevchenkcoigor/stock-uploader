@@ -1,7 +1,9 @@
 // Portal fill against the fake uploads page (`fake-portal.ts`), which the test build opens instead of Adobe's
 // through STOCK_E2E_PORTAL_URL: file type and category per group, files the portal does not list, a group that
 // has no file there yet and is tried again after a reload, files on the later pages of the paginated list, Save
-// work, and the «Портал» column. The first case fills with no portal open: the fill opens it.
+// work, and the «Портал» column. The fill starts by itself after an upload, for the files on SFTP that are not filled
+// yet, and with no portal open it opens one itself; a case that needs another fill puts the files back to `pending`
+// (or `uploaded`) and presses «Загрузить» again.
 //
 // The test build always answers the embedded portal with the fallback: `portal_embed_open` returns "window" and the
 // portal opens as a separate window, as before the panel existed. The window tests cannot drive a window that has
@@ -17,6 +19,7 @@ import {
   closePortalWindows,
   expectNoPageErrors,
   expectNoText,
+  field,
   expectText,
   openPage,
   pointAtServer,
@@ -27,16 +30,22 @@ import {
   startFile,
   storedFiles,
   statuses,
+  requeueFiles,
   seedFilledFiles,
   unfillFiles,
-  visiblePage,
 } from '../support.ts'
 
 const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
 let portal: ReturnType<typeof portalControl>
 const WAIT_FOR_RETRY_MS = 90_000 // the app waits 20 s before it reloads the page and looks again
 
-const fillButton = () => visiblePage().$('[data-testid="fill-portal"]')
+// the counter «Заполнено N из M» is shown while the fill runs and stays after it
+const counterText = () =>
+  browser.execute(() => {
+    const found = [...document.querySelectorAll('main > div:not([hidden]) :is(span, p)')].find((node) => /^Заполнено \d+ из \d+$/.test(node.textContent?.trim() ?? ''))
+    return found?.textContent?.trim() ?? ''
+  })
+const counterIs = (text: string) => async () => (await counterText()) === text
 const portalCell = (name: string) => rowOf(name).$$('td')[4]
 
 /** Describe page: both selects of a file's row. */
@@ -66,8 +75,6 @@ describe('the portal fill', () => {
     // both files in one group (Animals, photo) for the first case
     await setGroup(SECOND, '1', 'photo')
     pointAtServer(server)
-    await button('Загрузить').click()
-    await expectText('Загружено: 2 из 2, ошибок: 0')
   })
 
   after(async () => {
@@ -80,10 +87,10 @@ describe('the portal fill', () => {
     await closePortalWindows() // an earlier spec may have left one
     await portal.reset([FIRST])
     expect(await portalHandles()).toHaveLength(0)
-    await fillButton().click()
+    await button('Загрузить').click()
     // the portal opened for the fill (in the test build it is a window, which the app does not close itself)
     await browser.waitUntil(async () => (await portal.state()).ready >= 1, { timeout: 30_000 })
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 1 из 2', { timeout: 60_000 })
+    await browser.waitUntil(counterIs('Заполнено 1 из 2'), { timeout: 60_000 })
     await browser.waitUntil(() => statuses().join() === 'filled,uploaded')
     await expect(rowOf(FIRST)).toHaveText(expect.stringContaining('Заполнен'))
     expect(await portalHandles()).toHaveLength(1)
@@ -106,9 +113,13 @@ describe('the portal fill', () => {
     await expectNoText('Contributor Portal')
   })
 
-  it('sets the type and category of the group, presses Save work, and skips the file the portal does not list', async () => {
-    await fillButton().click()
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 1 из 2', { timeout: 60_000 })
+  it('uploads, then fills the group by itself: sets type and category, presses Save work, skips the file the portal does not list', async () => {
+    requeueFiles() // the first case already sent both files; this one uploads them again
+    await openPage('2. Описание')
+    await openPage('3. Загрузка')
+    await button('Загрузить').click()
+    await expectText('Загружено: 2 из 2, ошибок: 0')
+    await browser.waitUntil(counterIs('Заполнено 1 из 2'), { timeout: 60_000 })
 
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
     await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('нет в портале'))
@@ -128,21 +139,19 @@ describe('the portal fill', () => {
 
   it('does not let a group without files block the others, and fills it after the page is loaded again', async function () {
     this.timeout(150_000)
-    unfillFiles() // the fill takes `uploaded` files only
+    requeueFiles()
     await setGroup(SECOND, '2', 'illustration')
     await portal.reset([FIRST], [SECOND])
     await browser.waitUntil(async () => (await portal.state()).ready === 1)
 
-    await fillButton().click()
+    await button('Загрузить').click()
     // the group of the first file is done while the other one waits for its file
     await browser.waitUntil(async () => (await portalCell(FIRST).getText()).includes('заполнен'), { timeout: 60_000 })
     await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('ждёт, нет в портале'))
     expect((await portal.state()).saved.map((group) => group.names)).toEqual([[FIRST]])
     await screenshot('portal-waiting')
 
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2', {
-      timeout: WAIT_FOR_RETRY_MS,
-    })
+    await browser.waitUntil(counterIs('Заполнено 2 из 2'), { timeout: WAIT_FOR_RETRY_MS })
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
     await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('заполнен'))
 
@@ -156,16 +165,16 @@ describe('the portal fill', () => {
   })
 
   it('finds the files on pages 2 and 3 of the list and fills each page on its own', async () => {
-    unfillFiles()
+    requeueFiles()
     await setGroup(SECOND, '1', 'photo')
     // 2 tiles per page: three fillers, then our files: page 1 = fillers, page 2 = first.jpg, page 3 = second.jpg
     await portal.reset([FIRST, SECOND], [], { pageSize: 2, fillers: 3 })
     await browser.waitUntil(async () => (await portal.state()).ready === 1)
 
-    await fillButton().click()
+    await button('Загрузить').click()
     // the selection does not survive a page change, so the group is saved page by page
     await browser.waitUntil(async () => (await portal.state()).saved.length === 2, { timeout: 60_000 })
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2')
+    await browser.waitUntil(counterIs('Заполнено 2 из 2'))
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполнен'))
     await expect(portalCell(SECOND)).toHaveText(expect.stringContaining('заполнен'))
 
@@ -178,6 +187,54 @@ describe('the portal fill', () => {
     await screenshot('portal-paged')
   })
 
+  it('fills each file with its own ticks from the card', async () => {
+    requeueFiles()
+    await setGroup(SECOND, '1', 'photo')
+    // second.jpg: no Generative AI, so no fictional either; first.jpg keeps both
+    await openPage('2. Описание')
+    await rowOf(SECOND).$('span.font-mono').click()
+    await field('Generative AI').click()
+    await browser.waitUntil(() => storedFiles().find((file) => file.filename === SECOND)?.generativeAi === false)
+    await openPage('3. Загрузка')
+    await portal.reset([FIRST, SECOND])
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+
+    await button('Загрузить').click()
+    await browser.waitUntil(async () => (await portal.state()).saved.length === 2, { timeout: 60_000 })
+    const { saved } = await portal.state()
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+        { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: false, fictional: false },
+      ]),
+    )
+    await browser.waitUntil(counterIs('Заполнено 2 из 2'))
+    await screenshot('portal-ticks')
+  })
+
+  it('retries a cancelled fill with «Загрузить» for the files already on SFTP, without sending them again', async function () {
+    this.timeout(150_000)
+    requeueFiles()
+    await setGroup(SECOND, '1', 'photo')
+    // the files show up in the portal only later, so the fill waits and is cancelled
+    await portal.reset([], [FIRST, SECOND])
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+    await button('Загрузить').click()
+    await expectText('Загружено: 2 из 2, ошибок: 0')
+    await button('Отмена').click()
+    await browser.waitUntil(async () => !(await button('Отмена').isExisting()), { timeout: 60_000 })
+    expect(statuses()).toEqual(['uploaded', 'uploaded'])
+
+    // the portal lists the files now; nothing is pending, yet the button fills the files that are on SFTP
+    await portal.reset([FIRST, SECOND])
+    await browser.waitUntil(async () => (await portal.state()).ready === 1)
+    await expect(button('Загрузить')).toBeEnabled()
+    await button('Загрузить').click()
+    await browser.waitUntil(counterIs('Заполнено 2 из 2'), { timeout: 60_000 })
+    await browser.waitUntil(() => statuses().join() === 'filled,filled')
+    await expectText('Загружено: 0 из 0')
+  })
+
   it('brings the window back to the uploads page when it was left on another page of the portal', async () => {
     unfillFiles()
     await setGroup(SECOND, '2', 'illustration')
@@ -187,8 +244,9 @@ describe('the portal fill', () => {
     await portal.goto(`http://127.0.0.1:${portalPort()}/somewhere-else`)
     await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
 
-    await fillButton().click()
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2', { timeout: 60_000 })
+    await button('Загрузить').click()
+    // the counter text still shows the previous case's result, so the files' status is the signal
+    await browser.waitUntil(() => statuses().join() === 'filled,filled', { timeout: 60_000 })
 
     const { saved, loads } = await portal.state()
     expect(loads).toBe(2) // the first load is the reset, the second is the app navigating back
@@ -206,7 +264,7 @@ describe('the portal fill', () => {
     await portal.goto(`http://127.0.0.1:${otherPort}/somewhere-else`)
     await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
 
-    await fillButton().click()
+    await button('Загрузить').click()
     await expect(portalCell(FIRST)).toHaveText(expect.stringContaining('заполняется'))
     // the app does not navigate, reload or fill a window on another site: the elsewhere page stays and is not loaded again
     await browser.pause(3000) // a quiet period: nothing may happen, so there is no signal to wait for
@@ -214,7 +272,7 @@ describe('the portal fill', () => {
 
     // the user is back on the page: the fill goes on without a new press
     await portal.goto(`http://127.0.0.1:${portalPort()}/uploads`)
-    await browser.waitUntil(async () => (await fillButton().getText()) === 'Заполнено 2 из 2', { timeout: 30_000 })
+    await browser.waitUntil(() => statuses().join() === 'filled,filled', { timeout: 30_000 })
     expect((await portal.state()).saved.map((group) => group.names)).toEqual([[FIRST, SECOND]])
   })
 

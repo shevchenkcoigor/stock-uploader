@@ -15,6 +15,8 @@ use crate::error::AppResult;
 pub struct UploadReport {
     pub total: usize,
     pub uploaded: usize,
+    /// Flat names of the files sent successfully in this run (not the ones already on SFTP).
+    pub uploaded_files: Vec<String>,
     pub failed: Vec<String>,
     /// The whole run could not start or was cut off (DNS, login, ...).
     pub error: Option<String>,
@@ -97,6 +99,7 @@ pub fn upload_pending(
                 state::mark_uploaded(conn, &file.source)?;
                 state::log_event(conn, "upload", &format!("uploaded as {name}"), "info", Some(name))?;
                 report.uploaded += 1;
+                report.uploaded_files.push(name.clone());
                 on_progress(progress(format!("uploaded {name}"), size, done));
             }
             Err(error) => {
@@ -219,6 +222,7 @@ mod tests {
         assert_eq!((report.total, report.uploaded, report.failed.len(), report.stopped), (3, 3, 0, false));
         assert!(statuses(&conn).iter().all(|(status, error)| status == "uploaded" && error.is_none()));
         assert_eq!(steps.last().unwrap(), "uploaded p2.jpg");
+        assert_eq!(report.uploaded_files, ["p0.jpg", "p1.jpg", "p2.jpg"]);
     }
 
     #[test]
@@ -232,6 +236,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((report.uploaded, report.failed.clone()), (2, vec!["p1.jpg".to_string()]));
+        assert_eq!(report.uploaded_files, ["p0.jpg", "p2.jpg"]);
         let rows = statuses(&conn);
         assert_eq!(rows[1], ("pending".to_string(), Some("Permission denied".to_string())));
         assert_eq!(rows[2].0, "uploaded");
