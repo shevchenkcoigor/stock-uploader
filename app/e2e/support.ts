@@ -411,13 +411,68 @@ export async function closePortalWindows(): Promise<void> {
   await switchToAppWindow()
 }
 
+/** The most a script may run before WebDriver gives up on it; `reloadPage` sets the same, set again so the polls below do not depend on it. */
+const SCRIPT_TIMEOUT_MS = 2000
+
+/**
+ * Runs `script` in the app window. WebKit answers «script timeout» when the page does not respond within the script
+ * timeout (the window is busy opening the portal); that gives `undefined`, so a poll asks again, and the error goes
+ * to `lastError` for the failure message. Any other error is rethrown.
+ */
+async function pollApp(script: () => string, lastError: { error?: Error }): Promise<string | undefined> {
+  try {
+    return await browser.execute(script)
+  } catch (error) {
+    if (error instanceof Error && /script timeout/i.test(error.message)) {
+      lastError.error = error
+      return undefined
+    }
+    throw error
+  }
+}
+
 /**
  * Ends the portal fill that follows an upload when the spec has no fake portal listing the files: the fill opens a
  * portal and waits for it to be ready, so it is cancelled (what a user would do), and the portal window it opened is closed.
  */
 export async function cancelFill(): Promise<void> {
-  await button('Отмена').waitForExist({ timeout: 30_000 })
-  await button('Отмена').click()
-  await browser.waitUntil(async () => !(await button('Отмена').isExisting()), { timeout: 60_000 })
+  // One cheap script per poll instead of an xpath search: the app is busy opening the portal window while the
+  // fill starts, and a search that lands in that moment ends with «script timeout», which only means "not yet".
+  // The button is pressed once. After a press, or after it was seen, its absence is the end of the fill: a reply
+  // lost to a timeout cannot turn a cancel that worked into a failure. Only the visible page is searched: the
+  // hidden pages stay mounted and may show their own «Отмена».
+  await browser.setTimeout({ script: SCRIPT_TIMEOUT_MS })
+  const lastError: { error?: Error } = {}
+  let seen = false
+  let pressed = false
+  await browser.waitUntil(
+    async () => {
+      const state = await pollApp(() => {
+        const found = [...document.querySelectorAll('main > div:not([hidden]) button')].find(
+          (node) => node.textContent?.trim() === 'Отмена',
+        ) as HTMLButtonElement | undefined
+        return found ? (found.disabled ? 'disabled' : 'enabled') : 'absent'
+      }, lastError)
+      if (state === 'enabled' || state === 'disabled') seen = true
+      if (state === 'enabled' && !pressed) {
+        // set before the call: a reply lost after the click still counts as a press
+        pressed = true
+        await pollApp(() => {
+          const found = [...document.querySelectorAll('main > div:not([hidden]) button')].find(
+            (node) => node.textContent?.trim() === 'Отмена',
+          ) as HTMLButtonElement | undefined
+          found?.click()
+          return 'clicked'
+        }, lastError)
+        return false
+      }
+      return (seen || pressed) && state === 'absent'
+    },
+    {
+      timeout: 45_000, // shorter than the case timeout, so the message below is shown
+      interval: 250,
+      timeoutMsg: () => `the portal fill did not start, or did not stop after «Отмена» (last WebDriver error: ${lastError.error?.message ?? 'none'})`,
+    },
+  )
   await closePortalWindows()
 }
