@@ -278,6 +278,57 @@ describe('the Describe page', () => {
     expect(await rowNames()).toEqual([FIRST, SECOND])
   })
 
+  it('keeps every bulk-bar control inside the bar when its container is narrow', async () => {
+    // The window is not resized (WebKitGTK ignores it): the container is narrowed from inside the page. The five
+    // selects, the tag input (min 12rem) and the button need well over 700px in one row, so only wrapping fits.
+    const NARROW = 700
+    const bar = await bulkBar()
+    await bulkBar().waitForDisplayed()
+    try {
+      await browser.execute(
+        (element: HTMLElement, width: number) => {
+          const parent = element.parentElement as HTMLElement
+          parent.style.width = `${width}px`
+          parent.style.maxWidth = `${width}px`
+        },
+        bar,
+        NARROW,
+      )
+      await browser.execute(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      await screenshot('describe-bulk-narrow')
+      const result = await browser.execute((element: HTMLElement) => {
+        const parent = element.parentElement as HTMLElement
+        const within = (inner: DOMRect, outer: DOMRect) =>
+          inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5
+        const outer = element.getBoundingClientRect()
+        const controls = [...element.querySelectorAll('input, select, button')].map((control) => ({
+          name: control.getAttribute('aria-label') ?? control.textContent ?? control.getAttribute('placeholder') ?? '',
+          inside: within(control.getBoundingClientRect(), outer),
+        }))
+        return {
+          controls,
+          containerWidth: parent.getBoundingClientRect().width,
+          barInContainer: within(outer, parent.getBoundingClientRect()),
+          barScrolls: element.scrollWidth > element.clientWidth,
+          containerScrolls: parent.scrollWidth > parent.clientWidth,
+        }
+      }, bar)
+      expect(result.containerWidth).toBeLessThanOrEqual(NARROW)
+      // the select-all checkbox is there only in tile view: the tag input, five selects and the button are always
+      expect(result.controls.filter((control) => control.name !== 'Отметить все')).toHaveLength(7)
+      expect(result.controls.filter((control) => !control.inside)).toEqual([])
+      expect(result.barInContainer).toBe(true)
+      expect(result.barScrolls).toBe(false)
+      expect(result.containerScrolls).toBe(false)
+    } finally {
+      await browser.execute((element: HTMLElement) => {
+        const parent = element.parentElement as HTMLElement
+        parent.style.width = ''
+        parent.style.maxWidth = ''
+      }, bar)
+    }
+  })
+
   it('filters by status', async () => {
     const filter = visiblePage().$('select[aria-label="Фильтр по статусу"]')
     await choose(filter, 'review')

@@ -51,9 +51,17 @@ fn settings_file() -> PathBuf {
     support_dir(APP_ID).join("settings.json")
 }
 
-/// The settings file to read: the previous name's one until the first save under the new name.
-fn readable_settings(current: PathBuf, old: PathBuf) -> Option<PathBuf> {
-    [current, old].into_iter().find(|file| file.exists())
+/// The text of the first settings file that exists: the previous name's one is read until the first save under the
+/// new name. Reads directly, so a file deleted meanwhile counts as missing instead of failing.
+fn read_settings(current: PathBuf, old: PathBuf) -> std::io::Result<Option<String>> {
+    for file in [current, old] {
+        match fs::read_to_string(file) {
+            Ok(text) => return Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 fn plist_value_text(value: &plist::Value) -> Option<String> {
@@ -77,8 +85,8 @@ fn import_legacy() -> PrefMap {
 }
 
 pub fn load() -> AppResult<PrefMap> {
-    if let Some(file) = readable_settings(settings_file(), support_dir(OLD_APP_ID).join("settings.json")) {
-        return Ok(serde_json::from_str(&fs::read_to_string(file)?)?);
+    if let Some(text) = read_settings(settings_file(), support_dir(OLD_APP_ID).join("settings.json"))? {
+        return Ok(serde_json::from_str(&text)?);
     }
     Ok(import_legacy())
 }
@@ -131,12 +139,12 @@ mod tests {
     fn the_old_settings_are_read_until_new_ones_exist() {
         let dir = tempfile::tempdir().unwrap();
         let (current, old) = (dir.path().join("new.json"), dir.path().join("old.json"));
-        assert_eq!(readable_settings(current.clone(), old.clone()), None);
+        assert_eq!(read_settings(current.clone(), old.clone()).unwrap(), None);
 
-        fs::write(&old, "{}").unwrap();
-        assert_eq!(readable_settings(current.clone(), old.clone()), Some(old.clone()));
+        fs::write(&old, "old").unwrap();
+        assert_eq!(read_settings(current.clone(), old.clone()).unwrap().as_deref(), Some("old"));
 
-        fs::write(&current, "{}").unwrap();
-        assert_eq!(readable_settings(current.clone(), old), Some(current));
+        fs::write(&current, "new").unwrap();
+        assert_eq!(read_settings(current, old).unwrap().as_deref(), Some("new"));
     }
 }

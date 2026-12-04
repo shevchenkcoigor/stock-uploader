@@ -29,6 +29,17 @@ const OFF_SITE_PREFIX = 'окно портала на '
 export const needsLogin = (issues: readonly FillIssue[]): boolean => issues.some((issue) => (issue.error ?? '').trim().startsWith(OFF_SITE_PREFIX))
 
 /**
+ * A sign-in page shows the same error for every group: it is reported once for the whole run (no group name).
+ * Other issues stay in the list.
+ */
+export function dedupeLogin(issues: readonly FillIssue[]): FillIssue[] {
+  const isLogin = (issue: FillIssue) => (issue.error ?? '').trim().startsWith(OFF_SITE_PREFIX)
+  const login = issues.find(isLogin)
+  if (!login) return [...issues]
+  return [{ category: '', contentType: login.contentType, error: login.error, runWide: true }, ...issues.filter((issue) => !isLogin(issue))]
+}
+
+/**
  * Maps the error text of a portal group (written on the Rust and portal script side) to a short reason.
  * `waitMinutes` is how long the fill waited for the files to appear. Unknown texts show their first line.
  */
@@ -63,6 +74,8 @@ export interface FillIssue {
   category: string
   contentType: ContentType
   error: string | null | undefined
+  /** An error of the whole run (not of one group): it is not counted as a group. */
+  runWide?: boolean
 }
 
 export interface IssueRow {
@@ -99,12 +112,14 @@ export function groupsWord(count: number): string {
   return 'групп'
 }
 
-/** «Ошибок: 5 групп», plus «не завершено: 2 группы» for cancelled and unchecked ones. */
+/** «Ошибок: 5 групп» («Ошибка» for a run-wide error without a group), plus «не завершено: 2 группы» for cancelled and unchecked ones. */
 export function issuesSummary(issues: readonly FillIssue[]): string {
   const kinds = issues.map((issue) => portalReason(issue.error).kind)
-  const failed = kinds.filter((kind) => kind === 'error').length
-  const rest = kinds.length - failed
+  const failed = issues.filter((issue, index) => kinds[index] === 'error' && !issue.runWide).length
+  const runWide = issues.some((issue, index) => kinds[index] === 'error' && issue.runWide)
+  const rest = kinds.filter((kind) => kind !== 'error').length
   const parts: string[] = []
+  if (failed === 0 && runWide) parts.push('Ошибка')
   if (failed > 0) parts.push(`Ошибок: ${failed} ${groupsWord(failed)}`)
   if (rest > 0) parts.push(`${failed > 0 ? 'не завершено' : 'Не завершено'}: ${rest} ${groupsWord(rest)}`)
   return parts.join(' · ')

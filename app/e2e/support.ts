@@ -3,7 +3,7 @@
 // it empties the database and the settings and reloads the page, which is as good as a fresh start but fast.
 import { $, $$, browser, expect } from '@wdio/globals'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -42,7 +42,7 @@ export const rowNames = () =>
 
 // SHA-256 of nothing: well formed, and no server key has it
 export const OTHER_FINGERPRINT = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU'
-export const writeHostKeys = (hosts: Record<string, string>) => writeFileSync(hostKeysFile, JSON.stringify({ hosts }))
+export const writeHostKeys = (hosts: Record<string, string>) => replaceFile(hostKeysFile, JSON.stringify({ hosts }))
 export const rememberedKeys = () => (JSON.parse(readFileSync(hostKeysFile, 'utf8')) as { hosts: Record<string, string> }).hosts
 
 export const pictureHashes = () =>
@@ -126,11 +126,21 @@ export function seedFilledFiles(): void {
   withDatabase(false, (db) => db.exec("UPDATE files SET status = 'filled' WHERE status = 'uploaded'"))
 }
 
+/**
+ * Replaces a file the app reads on each command in one step, as the app itself saves it (a temporary file, then
+ * a rename): a plain write is empty for a moment, and an app that reads then fails on a broken file.
+ */
+function replaceFile(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const temporary = `${file}.e2e-tmp`
+  writeFileSync(temporary, text)
+  renameSync(temporary, file)
+}
+
 /** Merges values into the settings file the way the Settings page saves them. */
 export function writeSettings(values: Record<string, string>): void {
-  mkdirSync(dirname(settingsFile), { recursive: true })
   const now = existsSync(settingsFile) ? (JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, string>) : {}
-  writeFileSync(settingsFile, JSON.stringify({ ...now, ...values }))
+  replaceFile(settingsFile, JSON.stringify({ ...now, ...values }))
 }
 
 export const readSettings = () => JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, string>
@@ -320,17 +330,40 @@ export async function switchToAppWindow() {
 }
 
 /**
+ * True while a run of the app is going on: a stop button is enabled (upload, fill, scan, caption), or files wait in
+ * the queue while «Загрузить» is disabled. The second rule covers the time a host-key dialog is open, when the
+ * pause button is disabled too, and the moment between a command and its stop button.
+ */
+async function appIsBusy(): Promise<boolean> {
+  const stopButtonOn = await browser.execute(() =>
+    [...document.querySelectorAll('main button')].some(
+      (node) => ['Пауза', 'Отмена', 'Остановить'].includes(node.textContent?.trim() ?? '') && !(node as HTMLButtonElement).disabled,
+    ),
+  )
+  if (stopButtonOn) return true
+  const upload = await browser.execute(() => {
+    const found = [...document.querySelectorAll('main button')].find((node) => node.textContent?.trim() === 'Загрузить')
+    return found ? (found as HTMLButtonElement).disabled : false
+  })
+  return upload && storedFiles().some((file) => file.status === 'pending')
+}
+
+/**
  * The start of every spec file. Empties what an earlier file left (rows, log, settings, remembered server
- * keys, prepared copies) and reloads the page; the original pictures stay. Settings and keys are deleted
- * while the app is idle: it reads them again on each command.
+ * keys, prepared copies) and reloads the page; the original pictures stay. The files are changed only once no
+ * run is going on in the app: the app reads them again on each command, and a file that disappears between
+ * the app's check and its read fails that command with «No such file or directory». The settings are not
+ * deleted but replaced by an empty set in one step, so the app never finds them missing or half written.
  */
 export async function startFile() {
+  await switchToAppWindow()
+  await browser.waitUntil(async () => !(await appIsBusy()), { timeoutMsg: 'a run of the previous spec file is still going on' })
   if (existsSync(database)) withDatabase(false, (db) => db.exec('DELETE FROM files; DELETE FROM events;'))
-  for (const file of [settingsFile, hostKeysFile]) rmSync(file, { force: true })
+  replaceFile(settingsFile, '{}')
+  rmSync(hostKeysFile, { force: true })
   rmSync(join(dirname(database), 'export'), { recursive: true, force: true })
   // the fake portal page forgets what an earlier file filled in
   await portalControl(portalPort()).reset([])
-  await switchToAppWindow()
   await reloadPage()
   await installHooks()
 }
@@ -381,13 +414,68 @@ export async function closePortalWindows(): Promise<void> {
   await switchToAppWindow()
 }
 
+/** The most a script may run before WebDriver gives up on it; `reloadPage` sets the same, set again so the polls below do not depend on it. */
+const SCRIPT_TIMEOUT_MS = 2000
+
+/**
+ * Runs `script` in the app window. WebKit answers «script timeout» when the page does not respond within the script
+ * timeout (the window is busy opening the portal); that gives `undefined`, so a poll asks again, and the error goes
+ * to `lastError` for the failure message. Any other error is rethrown.
+ */
+async function pollApp(script: () => string, lastError: { error?: Error }): Promise<string | undefined> {
+  try {
+    return await browser.execute(script)
+  } catch (error) {
+    if (error instanceof Error && /script timeout/i.test(error.message)) {
+      lastError.error = error
+      return undefined
+    }
+    throw error
+  }
+}
+
 /**
  * Ends the portal fill that follows an upload when the spec has no fake portal listing the files: the fill opens a
  * portal and waits for it to be ready, so it is cancelled (what a user would do), and the portal window it opened is closed.
  */
 export async function cancelFill(): Promise<void> {
-  await button('Отмена').waitForExist({ timeout: 30_000 })
-  await button('Отмена').click()
-  await browser.waitUntil(async () => !(await button('Отмена').isExisting()), { timeout: 60_000 })
+  // One cheap script per poll instead of an xpath search: the app is busy opening the portal window while the
+  // fill starts, and a search that lands in that moment ends with «script timeout», which only means "not yet".
+  // The button is pressed once. After a press, or after it was seen, its absence is the end of the fill: a reply
+  // lost to a timeout cannot turn a cancel that worked into a failure. Only the visible page is searched: the
+  // hidden pages stay mounted and may show their own «Отмена».
+  await browser.setTimeout({ script: SCRIPT_TIMEOUT_MS })
+  const lastError: { error?: Error } = {}
+  let seen = false
+  let pressed = false
+  await browser.waitUntil(
+    async () => {
+      const state = await pollApp(() => {
+        const found = [...document.querySelectorAll('main > div:not([hidden]) button')].find(
+          (node) => node.textContent?.trim() === 'Отмена',
+        ) as HTMLButtonElement | undefined
+        return found ? (found.disabled ? 'disabled' : 'enabled') : 'absent'
+      }, lastError)
+      if (state === 'enabled' || state === 'disabled') seen = true
+      if (state === 'enabled' && !pressed) {
+        // set before the call: a reply lost after the click still counts as a press
+        pressed = true
+        await pollApp(() => {
+          const found = [...document.querySelectorAll('main > div:not([hidden]) button')].find(
+            (node) => node.textContent?.trim() === 'Отмена',
+          ) as HTMLButtonElement | undefined
+          found?.click()
+          return 'clicked'
+        }, lastError)
+        return false
+      }
+      return (seen || pressed) && state === 'absent'
+    },
+    {
+      timeout: 45_000, // shorter than the case timeout, so the message below is shown
+      interval: 250,
+      timeoutMsg: () => `the portal fill did not start, or did not stop after «Отмена» (last WebDriver error: ${lastError.error?.message ?? 'none'})`,
+    },
+  )
   await closePortalWindows()
 }
