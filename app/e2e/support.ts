@@ -98,9 +98,12 @@ export function storedFiles() {
 export const fileColumns = () =>
   withDatabase(true, (db) => db.prepare("SELECT name FROM pragma_table_info('files')").all().map((row) => String(row.name)))
 
-/** Makes the file an old database: drops the columns that were added to `files` after the first release. */
+/** Makes the file an old database: drops the columns that were added to `files` after the first release and resets the schema version, as 0.1.x/0.2.x files have none. */
 export function dropAddedColumns(columns: string[]): void {
-  withDatabase(false, (db) => columns.forEach((column) => db.exec(`ALTER TABLE files DROP COLUMN ${column}`)))
+  withDatabase(false, (db) => {
+    columns.forEach((column) => db.exec(`ALTER TABLE files DROP COLUMN ${column}`))
+    db.exec('PRAGMA user_version = 0')
+  })
 }
 
 export const statuses = () => storedFiles().map((file) => file.status)
