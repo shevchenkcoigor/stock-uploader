@@ -1,8 +1,11 @@
 //! The "Проверить" buttons: Claude Code is installed and runs, the SFTP login works.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,6 +14,7 @@ use serde::Serialize;
 
 use crate::core::env;
 use crate::core::host_keys::{self, HostKeyPrompt, RememberedKey};
+use crate::core::process::quiet_command;
 use crate::core::sftp::{self, ConnectError};
 use crate::error::{AppError, AppResult};
 use crate::settings::{claude_path_setting, host_keys_file, sftp_login};
@@ -25,8 +29,20 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const READER_GRACE: Duration = Duration::from_secs(2);
 // How much of a program's output is shown in the window.
 const OUTPUT_TAIL_CHARS: usize = 600;
-// Fixed text, never built from user input.
-const INSTALL_COMMAND: &str = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash";
+// The official installers. Fixed text, never built from user input.
+const INSTALL_BASH: &str = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash";
+// Windows PowerShell 5.1: TLS 1.2 may be off by default, and the output is decoded here as UTF-8. A PowerShell
+// error ends with exit code 1 and its message alone; a link is cut out of it, or `output_tail` would drop the line.
+// A native program's non-zero exit does not throw: then `claude` is simply not found.
+// No double quotes: the whole script is one argument.
+const INSTALL_POWERSHELL: &str = concat!(
+    "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; ",
+    "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; ",
+    "try { [Net.ServicePointManager]::SecurityProtocol = ",
+    "[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; ",
+    "irm https://claude.ai/install.ps1 | iex } ",
+    r"catch { [Console]::Error.WriteLine(($_.Exception.Message -replace 'https?://\S+', '')); exit 1 }",
+);
 const CLAUDE_NOT_FOUND: &str =
     "Claude Code (`claude`) не найден. Установите его и войдите в аккаунт, либо укажите путь выше.";
 // Test builds only: the program that stands in for the installer.
@@ -136,7 +152,7 @@ fn run_check_claude() -> AppResult<ClaudeCheck> {
 
 /// What `claude --version` prints; an error when the program does not start or fails.
 fn claude_version(found: &Path) -> AppResult<String> {
-    let output = Command::new(found)
+    let output = quiet_command(found)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
@@ -162,7 +178,42 @@ fn install_step(found: Option<PathBuf>) -> InstallStep {
     found.map_or(InstallStep::RunInstaller, InstallStep::AlreadyInstalled)
 }
 
-/// Installs Claude Code with the official installer (macOS and Linux), then looks for it.
+/// A program of Windows itself by its full folder, so that nothing on PATH can stand in for it.
+fn system32(system_root: Option<&OsStr>) -> PathBuf {
+    let root = system_root.filter(|root| !root.is_empty()).unwrap_or(OsStr::new(r"C:\Windows"));
+    Path::new(root).join("System32")
+}
+
+/// The program that installs Claude Code and its arguments.
+#[derive(Debug, PartialEq, Eq)]
+struct Installer {
+    program: PathBuf,
+    args: &'static [&'static str],
+}
+
+/// The official installer of this OS. A test build (`test_build`) never downloads or runs it: it gets only the
+/// stand-in the harness names, or nothing.
+fn installer(
+    test_build: bool,
+    stand_in: Option<&str>,
+    windows: bool,
+    system_root: Option<&OsStr>,
+) -> Option<Installer> {
+    if test_build {
+        let program = stand_in.map(str::trim).filter(|program| !program.is_empty())?;
+        return Some(Installer { program: program.into(), args: &[] });
+    }
+    Some(if windows {
+        Installer {
+            program: system32(system_root).join("WindowsPowerShell").join("v1.0").join("powershell.exe"),
+            args: &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", INSTALL_POWERSHELL],
+        }
+    } else {
+        Installer { program: "bash".into(), args: &["-c", INSTALL_BASH] }
+    })
+}
+
+/// Installs Claude Code with the official installer, then looks for it.
 /// Does nothing when `claude` is already found.
 #[tauri::command]
 pub async fn install_claude() -> AppResult<String> {
@@ -176,21 +227,16 @@ fn run_install_claude() -> AppResult<String> {
         let version = claude_version(&path)?;
         return Ok(format!("Claude уже установлен: {}\nВерсия: {version}", path.display()));
     }
-    if cfg!(windows) {
-        return Err(AppError::Check("Установка Claude Code на Windows пока не поддерживается (issue #70).".into()));
+    let stand_in = std::env::var(E2E_INSTALLER_ENV).ok();
+    let system_root = std::env::var_os("SystemRoot");
+    match installer(cfg!(feature = "e2e"), stand_in.as_deref(), cfg!(windows), system_root.as_deref()) {
+        Some(Installer { program, args }) => install_with(program, args),
+        None => install_report("", None),
     }
-    if cfg!(feature = "e2e") {
-        // a test build never downloads or runs the real installer: only the stand-in the harness names
-        return match std::env::var(E2E_INSTALLER_ENV) {
-            Ok(program) if !program.trim().is_empty() => install_with(program.trim(), &[]),
-            _ => install_report("", None),
-        };
-    }
-    install_with("bash", &["-c", INSTALL_COMMAND])
 }
 
 /// Runs an installer program, then looks for `claude` and reports.
-fn install_with(program: &str, args: &[&str]) -> AppResult<String> {
+fn install_with(program: impl AsRef<Path>, args: &[&str]) -> AppResult<String> {
     let captured = run_captured(program, args, INSTALL_TIMEOUT)
         .map_err(|error| AppError::Check(format!("Установщик не запустился: {error}")))?;
     if !captured.success {
@@ -199,11 +245,17 @@ fn install_with(program: &str, args: &[&str]) -> AppResult<String> {
     install_report(&captured.output(), find_claude(&claude_path_setting()).as_deref())
 }
 
+/// Where the official installer puts `claude`, as the user of that OS writes it.
+fn install_dir_hint(windows: bool) -> &'static str {
+    if windows { r"%USERPROFILE%\.local\bin" } else { "~/.local/bin" }
+}
+
 /// The message after a successful installer run: its output and where `claude` is now.
 fn install_report(installer_output: &str, found: Option<&Path>) -> AppResult<String> {
     let Some(path) = found else {
         return Err(AppError::Check(format!(
-            "Установщик завершился, но `claude` не найден (ожидался в ~/.local/bin). Укажите путь вручную.\n{}",
+            "Установщик завершился, но `claude` не найден (ожидался в {}). Укажите путь вручную.\n{}",
+            install_dir_hint(cfg!(windows)),
             output_tail(installer_output)
         )));
     };
@@ -281,7 +333,7 @@ fn login_with(claude: &Path, login_timeout: Duration, status_timeout: Duration) 
     if let Some(summary) = login_summary(&auth_status(&program, status_timeout), "Уже выполнен вход") {
         return Ok(summary);
     }
-    let login = run_captured(&program, &["auth", "login"], login_timeout)
+    let login = run_captured(&*program, &["auth", "login"], login_timeout)
         .map_err(|error| AppError::Check(format!("Вход не выполнен: {error}")))?;
     if !login.success {
         return Err(AppError::Check(format!("Вход не выполнен:\n{}", output_tail(&login.output()))));
@@ -329,7 +381,8 @@ fn collect((buffer, finished): (Arc<Mutex<Vec<u8>>>, Receiver<()>), deadline: In
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Kills the program and, on Unix, its whole process group (it was started as the group leader).
+/// Kills the program and what it started: on Unix its process group (it was started as the group leader), on
+/// Windows its process tree.
 fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -342,17 +395,34 @@ fn kill_tree(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
+    #[cfg(windows)]
+    {
+        // `/T` finds the children through their parent, so this runs while the parent is still alive
+        let taskkill = system32(std::env::var_os("SystemRoot").as_deref()).join("taskkill.exe");
+        let _ = quiet_command(taskkill)
+            .args(["/T", "/F", "/PID"])
+            .arg(child.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// Runs a program with no stdin and kills it (and its children on Unix) after `timeout`.
-fn run_captured(program: &str, args: &[&str], timeout: Duration) -> Result<Captured, String> {
-    let mut command = Command::new(program);
+/// Runs a program with no stdin and kills it and its children after `timeout`.
+fn run_captured(program: impl AsRef<Path>, args: &[&str], timeout: Duration) -> Result<Captured, String> {
+    let program = program.as_ref();
+    let mut command = quiet_command(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Windows PowerShell 5.1 given the module paths of PowerShell 7 may fail to load its own cmdlets
+    if program.ends_with("powershell.exe") {
+        command.env_remove("PSModulePath");
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(|error| format!("`{program}`: {error}"))?;
+    let mut child = command.spawn().map_err(|error| format!("`{}`: {error}", program.display()))?;
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     let started = Instant::now();
@@ -550,7 +620,76 @@ mod tests {
 
     #[test]
     fn the_install_command_fails_when_the_download_fails() {
-        assert!(INSTALL_COMMAND.starts_with("set -o pipefail;"));
+        assert!(INSTALL_BASH.starts_with("set -o pipefail;"));
+        assert!(INSTALL_POWERSHELL.starts_with("$ErrorActionPreference = 'Stop';"));
+        assert!(INSTALL_POWERSHELL.ends_with("exit 1 }"));
+    }
+
+    #[test]
+    fn windows_runs_the_official_script_with_the_system_powershell() {
+        let root = OsStr::new(r"D:\Win");
+        let chosen = installer(false, Some("ignored"), true, Some(root)).unwrap();
+        let expected = Path::new(root).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        assert_eq!(chosen.program, expected);
+        let flags = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", INSTALL_POWERSHELL];
+        assert_eq!(chosen.args, flags);
+        assert!(INSTALL_POWERSHELL.contains("irm https://claude.ai/install.ps1 | iex"));
+        assert!(INSTALL_POWERSHELL.contains("Tls12") && !INSTALL_POWERSHELL.contains('"'));
+        // without SystemRoot it is still a full path, never a PATH lookup
+        let fallback = Path::new(r"C:\Windows").join("System32");
+        assert_eq!(system32(None), fallback);
+        assert_eq!(system32(Some(OsStr::new(""))), fallback);
+    }
+
+    #[test]
+    fn other_systems_run_the_shell_installer() {
+        let chosen = installer(false, None, false, None).unwrap();
+        assert_eq!(chosen, Installer { program: "bash".into(), args: &["-c", INSTALL_BASH] });
+    }
+
+    #[test]
+    fn a_test_build_runs_only_the_stand_in() {
+        for windows in [false, true] {
+            let chosen = installer(true, Some(" /tmp/fake.exe "), windows, None).unwrap();
+            assert_eq!(chosen, Installer { program: "/tmp/fake.exe".into(), args: &[] });
+            assert_eq!(installer(true, None, windows, None), None);
+            assert_eq!(installer(true, Some("  "), windows, None), None);
+        }
+    }
+
+    /// The real wrapper in the real Windows PowerShell, with the download replaced by a local failure or success.
+    #[cfg(windows)]
+    #[test]
+    fn the_powershell_wrapper_reports_failure_and_success() {
+        let run = |body: &str| {
+            let script = INSTALL_POWERSHELL.replace("irm https://claude.ai/install.ps1 | iex", body);
+            assert!(!script.contains("install.ps1"), "the real installer must not run in a test");
+            let Installer { program, args } = installer(false, None, true, std::env::var_os("SystemRoot").as_deref())
+                .expect("an installer outside a test build");
+            let mut args = args.to_vec();
+            *args.last_mut().unwrap() = &script;
+            run_captured(program, &args, Duration::from_secs(60)).unwrap()
+        };
+        let failed = run("Write-Error 'сбой, see https://example.com/x'");
+        assert!(!failed.success);
+        assert_eq!(output_tail(&failed.output()), "сбой, see");
+        let done = run("Write-Output 'готово'");
+        assert!(done.success);
+        assert_eq!(output_tail(&done.output()), "готово");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_timeout_kills_the_grandchildren_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (outer, inner) = (dir.path().join("outer.cmd"), dir.path().join("inner.cmd"));
+        std::fs::write(&outer, "@cmd /c \"%~dp0inner.cmd\"\r\n").unwrap();
+        std::fs::write(&inner, "@ping -n 3 127.0.0.1 >NUL\r\n@echo x>\"%~dp0survived\"\r\n").unwrap();
+        let error = run_captured(&outer, &[], Duration::from_millis(500)).unwrap_err();
+        assert!(error.contains("не завершился"));
+        // longer than the grandchild's two seconds of waiting
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!dir.path().join("survived").exists());
     }
 
     #[test]
@@ -560,7 +699,14 @@ mod tests {
         let text = install_report("done\n", Some(path)).unwrap();
         assert_eq!(text, "done\nClaude найден: /home/u/.local/bin/claude");
         let missing = install_report("done", None).unwrap_err().to_string();
-        assert!(missing.contains("не найден") && missing.contains(".local/bin") && missing.contains("done"));
+        assert!(missing.contains("не найден") && missing.contains("done"));
+        assert!(missing.contains(install_dir_hint(cfg!(windows))));
+    }
+
+    #[test]
+    fn the_install_folder_is_spelled_for_the_system() {
+        assert_eq!(install_dir_hint(true), r"%USERPROFILE%\.local\bin");
+        assert_eq!(install_dir_hint(false), "~/.local/bin");
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { NotificationsSection } from '../components/NotificationsSection'
 import { UpdateSection } from '../components/UpdateSection'
 import { Button, Field, NumberInput, Section, Segmented, TextInput } from '../components/form'
 import { settingsApi, type ThemeMode } from '../lib/api'
+import { installConfirmText } from '../lib/claudeInstall'
 import { checkSftpWithConsent } from '../lib/hostKey'
 import { useSettings, type SaveState } from '../lib/useSettings'
 
@@ -14,9 +15,7 @@ const MAX_CAPTION_WORKERS = 8
 const MAX_IMAGES_PER_CALL = 20
 const MAX_PORT = 65_535
 
-const INSTALL_CONFIRM =
-  'Будет скачан и запущен официальный установщик: curl -fsSL https://claude.ai/install.sh | bash. ' +
-  'Он ставит Claude Code в вашу папку пользователя.'
+const INSTALL_CONFIRM = installConfirmText(navigator.userAgent)
 
 const THEMES: ReadonlyArray<{ value: ThemeMode; label: string }> = [
   { value: 'system', label: 'Как в системе' },

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use image::ExtendedColorType;
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::categories::{CATEGORIES, category_menu, is_category_code};
 use super::imaging;
 use super::metadata::{AI_TERMS, MAX_KEYWORDS, MAX_TITLE_CHARS, keyword_problem};
+use super::process::quiet_command;
 use super::state::CONTENT_TYPES;
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
@@ -225,7 +226,7 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Strin
 
 /// Runs the CLI with `prompt` on stdin and returns stdout; errors when the call as a whole failed.
 pub fn run_claude(command: &[String], prompt: &str, cwd: &Path) -> Result<String, ClaudeCallError> {
-    let mut child = Command::new(&command[0])
+    let mut child = quiet_command(&command[0])
         .args(&command[1..])
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -381,7 +382,7 @@ pub mod tests {
             let name = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);
             let program = std::env::current_exe().unwrap().with_file_name(name);
             // run from the crate, so that rust-toolchain.toml picks the compiler
-            let status = Command::new("rustc")
+            let status = std::process::Command::new("rustc")
                 .args(["--edition", "2024", "src/core/testdata/fake_claude.rs", "-o"])
                 .arg(&program)
                 .current_dir(env!("CARGO_MANIFEST_DIR"))

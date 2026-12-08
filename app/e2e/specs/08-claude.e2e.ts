@@ -13,10 +13,9 @@ const ACCEPT = 'Скачать и запустить'
 const result = (label: string) => visiblePage().$(`//button[normalize-space()="${label}"]/../following-sibling::p[@role="status"]`)
 const raise = (flag: string) => writeFileSync(flag, '')
 const lower = (flag: string) => rmSync(flag, { force: true })
-// the installer stand-in is not wired for Windows builds yet: install_claude refuses there before the test hook
-const skipOnWindows = (test: Mocha.Context) => {
-  if (process.platform === 'win32') test.skip()
-}
+/** The installer the confirmation must name on the system the test runs on. */
+const INSTALL_COMMAND =
+  process.platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
 
 /** Removes the stand-in `claude` and checks, so that the install offer is on screen. */
 async function showInstallOffer() {
@@ -43,11 +42,10 @@ describe('the Claude section of the Settings page', () => {
     await expect(visiblePage().$('[role="group"]')).not.toExist()
   })
 
-  it('runs nothing when the confirmation is cancelled', async function () {
-    skipOnWindows(this)
+  it('runs nothing when the confirmation is cancelled', async () => {
     await showInstallOffer()
     await button(INSTALL).click()
-    await expect(visiblePage().$('[role="group"]')).toBeDisplayed()
+    await expect(visiblePage().$('[role="group"]')).toHaveText(expect.stringContaining(INSTALL_COMMAND))
     await button('Отмена').click()
     await expect(visiblePage().$('[role="group"]')).not.toExist()
     await expect(button(INSTALL)).toBeDisplayed()
@@ -55,8 +53,7 @@ describe('the Claude section of the Settings page', () => {
     await expect(result(CHECK)).toHaveText(expect.stringContaining('не найден'))
   })
 
-  it('installs claude after the confirmation', async function () {
-    skipOnWindows(this)
+  it('installs claude after the confirmation', async () => {
     await showInstallOffer()
     await button(INSTALL).click()
     await button(ACCEPT).click()
@@ -66,8 +63,7 @@ describe('the Claude section of the Settings page', () => {
     await expect(visiblePage().$('[role="group"]')).not.toExist()
   })
 
-  it('reports an installer that fails and keeps the offer', async function () {
-    skipOnWindows(this)
+  it('reports an installer that fails and keeps the offer', async () => {
     await showInstallOffer()
     raise(claudeFlags.installFails)
     await button(INSTALL).click()
@@ -91,8 +87,7 @@ describe('the Claude section of the Settings page', () => {
     await expect(result(LOGIN)).toHaveText(expect.stringContaining('login failed'))
   })
 
-  it('locks the other buttons while the installer runs', async function () {
-    skipOnWindows(this)
+  it('locks the other buttons while the installer runs', async () => {
     await showInstallOffer()
     raise(claudeFlags.installHold)
     await button(INSTALL).click()
