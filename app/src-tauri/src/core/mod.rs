@@ -16,6 +16,7 @@ pub mod imaging;
 pub mod metadata;
 pub mod migrate;
 pub mod portal;
+pub mod process;
 pub mod scan;
 pub mod sftp;
 pub mod state;
