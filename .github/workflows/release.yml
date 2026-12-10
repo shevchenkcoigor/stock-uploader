@@ -74,7 +74,8 @@ jobs:
         include:
           - { label: macOS arm64, os: macos-latest, target: aarch64-apple-darwin }
           - { label: macOS x64, os: macos-latest, target: x86_64-apple-darwin }
-          - { label: Linux x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          # Linux is pinned: the AppImage and .deb need at least the build system's glibc, and ubuntu-latest is newer.
+          - { label: Linux x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { label: Windows, os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7
@@ -85,7 +86,7 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: rustup toolchain install # as in rust-toolchain.toml
       - name: Tauri system libraries
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         timeout-minutes: 10 # apt-get has hung for 20+ minutes before
         uses: ./.github/actions/setup-linux
       - uses: swatinem/rust-cache@v2
