@@ -30,7 +30,8 @@ cd app && npm run tauri dev  # разработка с горячей перез
 Linux x64 (релиз): `.AppImage` (`chmod +x "Stock Uploader_X.Y.Z_amd64.AppImage"` и запуск; именно он обновляется сам)
 или `.deb` (`sudo apt install ./Stock\ Uploader_X.Y.Z_amd64.deb`; обновляется только новой установкой). Нужны
 WebKitGTK 4.1 (в `.deb` он указан зависимостью) и хранилище секретов (Secret Service: GNOME Keyring или KWallet).
-Linux arm64 не собирается.
+Релиз собирается на Ubuntu 24.04, поэтому нужна она
+или новее (или другой дистрибутив с glibc не старее 2.39). Linux arm64 не собирается.
 
 Tauri не собирает под чужую ОС: Windows-версию нужно собирать на Windows, macOS-версию на macOS
 (в CI собираются все три, релиз тоже: macOS arm64 и x64, Windows и Linux x64). Для пользователя собранного приложения Node и Rust не нужны, только
