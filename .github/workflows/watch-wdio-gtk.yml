@@ -1,0 +1,81 @@
+name: Watch the WebDriver plugin for gtk 0.19
+
+# tauri stays at 2.12 while tauri-plugin-wdio-webdriver (e2e feature) needs gtk 0.18 (see .github/dependabot.yml,
+# which therefore does not propose the bump). Once a stable plugin release needs gtk 0.19 or newer, this comments
+# once on issue #118. Not part of CI: a failure means the check itself did not work, not that the app is broken.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+# Two runs at once could both find no comment and post two.
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  watch:
+    name: Check crates.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comment on the issue when a stable release is ready
+        shell: bash # with pipefail, unlike the default shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: 118
+        run: |
+          state=$(gh api "repos/$REPO/issues/$ISSUE" --jq .state)
+          case "$state" in
+            open) ;;
+            closed) echo "#$ISSUE is closed, nothing to watch"; exit 0 ;;
+            *) echo "::error::unexpected state of #$ISSUE: '$state'"; exit 1 ;;
+          esac
+
+          # The crates.io index (what Cargo resolves from): one JSON line per published version with its
+          # dependencies, target-specific ones included. -f turns an HTTP error into a failed run.
+          curl -fsS --retry 3 --max-time 60 -A crate-watch-ci -o index.jsonl \
+            https://index.crates.io/ta/ur/tauri-plugin-wdio-webdriver
+
+          # Prints "<version> <gtk requirement>" of the highest stable release on gtk >= 0.19, or nothing.
+          # Anything it does not understand is an error, so it cannot pass for "no news".
+          found=$(jq -rs '
+            def stable: .vers | split("+")[0] | contains("-") | not;
+            def gtk: [.deps[] | select((.package // .name) == "gtk" and .kind != "dev") | .req];
+            def new_enough:
+              (capture("^[\\^~=]?(?<major>[0-9]+)\\.(?<minor>[0-9]+)(\\.[0-9]+)?$")
+                // error("unexpected gtk requirement: \(.)"))
+              | (.major | tonumber) > 0 or (.minor | tonumber) >= 19;
+
+            if all(.[]; (.vers | type) == "string" and (.yanked | type) == "boolean" and (.deps | type) == "array")
+            then . else error("unexpected index entry") end
+            | map(select(stable and .yanked == false))
+            | sort_by(.vers | split("+")[0] | split(".") | map(tonumber))
+            | if length == 0 then error("no stable version in the index") else . end
+            | if (last | gtk) == [] then error("\(last.vers) does not depend on gtk directly, look at it") else . end
+            | map({vers, req: (gtk[] | select(new_enough))})
+            | if length == 0 then empty else last | "\(.vers) \(.req)" end
+          ' index.jsonl)
+
+          if [ -z "$found" ]; then
+            echo "no stable release on gtk 0.19 or newer yet"
+            exit 0
+          fi
+          read -r version req <<<"$found"
+
+          # Only the workflow's own comments count: anyone can write the marker into a public issue.
+          marker='<!-- watch-wdio-gtk -->'
+          comments=$(gh api --paginate "repos/$REPO/issues/$ISSUE/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+          if [[ $comments == *"$marker"* ]]; then
+            echo "$version is ready, already reported on #$ISSUE"
+            exit 0
+          fi
+
+          gh api "repos/$REPO/issues/$ISSUE/comments" --silent -f body="$marker
+          A stable \`tauri-plugin-wdio-webdriver\` for gtk 0.19 is out: [$version](https://crates.io/crates/tauri-plugin-wdio-webdriver/$version) depends on \`gtk $req\`. The steps above can be done now."
+          echo "commented on #$ISSUE: $version (gtk $req)"
