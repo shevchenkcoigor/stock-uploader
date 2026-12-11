@@ -9,11 +9,13 @@ updates:
     # needs gtk 0.19, the optional tauri-plugin-wdio-webdriver (e2e feature) needs gtk 0.18, and both gtk-sys
     # declare `links = "gtk-3"`, so the crate cannot resolve. The npm packages and the crate share a minor.
     # Remove these entries (npm and cargo) once tauri-plugin-wdio-webdriver supports gtk 0.19; then bump all three together.
+    # plugin-dialog is held at 2.8 too (npm and cargo): its 2.9 requires @tauri-apps/api and tauri 2.13.
     ignore:
       # the types follow the Node version CI runs on; raise both together
       - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
       - { dependency-name: "@tauri-apps/api", update-types: ["version-update:semver-minor"] }
       - { dependency-name: "@tauri-apps/cli", update-types: ["version-update:semver-minor"] }
+      - { dependency-name: "@tauri-apps/plugin-dialog", update-types: ["version-update:semver-minor"] }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
   # the window tests: @wdio/tauri-service decides which major of WebdriverIO fits. It is pinned to 2.0.0-next.0,
@@ -36,9 +38,10 @@ updates:
     # keyring 4 drops the features used here; move to it by hand. The WebDriver plugin of the window tests stays
     # on 1.x although @wdio/tauri-service is on the 2.0 prerelease (the window tests pass with this pair); move it
     # by hand together with the service to the final 2.0.0.
-    # tauri is held at 2.12 (patches still come): see the npm /app block above for why; remove it together with those.
+    # tauri is held at 2.12 and tauri-plugin-dialog at 2.8 (patches still come): see the npm /app block above for why; remove it together with those.
     ignore:
       - { dependency-name: tauri, update-types: ["version-update:semver-minor"] }
+      - { dependency-name: tauri-plugin-dialog, update-types: ["version-update:semver-minor"] }
       - { dependency-name: keyring, update-types: ["version-update:semver-major"] }
       - { dependency-name: tauri-plugin-wdio-webdriver, update-types: ["version-update:semver-major"] }
     groups:
