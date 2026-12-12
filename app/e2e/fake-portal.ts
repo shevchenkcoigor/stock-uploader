@@ -296,6 +296,7 @@ export async function startFakePortal(): Promise<FakePortal> {
   let pendingGoto = ''
   let elsewhereReady = 0
   let otherPort = 0
+  let delayMs = 0 // the next uploads page is answered this much later
 
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost')
@@ -315,13 +316,9 @@ export async function startFakePortal(): Promise<FakePortal> {
         loads += 1
         const names = loads === 1 ? visible : [...visible, ...later]
         response.setHeader('Content-Type', 'text/html; charset=utf-8')
-        response.end(
-          page(
-            [...fillers, ...stored.filter((file) => names.includes(file.name))],
-            generation,
-            pageSize,
-          ),
-        )
+        const html = page([...fillers, ...stored.filter((file) => names.includes(file.name))], generation, pageSize)
+        setTimeout(() => response.end(html), delayMs)
+        delayMs = 0
         return
       }
       if (url.pathname === '/somewhere-else' && request.method === 'GET') {
@@ -338,6 +335,10 @@ export async function startFakePortal(): Promise<FakePortal> {
       if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return fail(404)
       try {
         switch (url.pathname) {
+          case '/__control/slow-page': {
+            delayMs = (JSON.parse(text) as { ms: number }).ms
+            return json({})
+          }
           case '/__control/reset': {
             const wanted = JSON.parse(text) as { visible: string[]; later: string[]; pageSize?: number; fillers?: number }
             ;({ visible, later } = wanted)
@@ -445,6 +446,8 @@ export function portalControl(port: number) {
      */
     reset: async (visible: string[], later: string[] = [], paging?: { pageSize: number; fillers: number }) =>
       void (await call('reset', { visible, later, ...paging })),
+    /** The next load of the uploads page is answered after `ms`. */
+    slowPage: async (ms: number) => void (await call('slow-page', { ms })),
     /** The portal window (on the uploads page or the elsewhere page) navigates to `to` within a fraction of a second. */
     goto: async (to: string) => void (await call('goto', { to })),
     state: async () => (await (await call('saved')).json()) as { saved: Saved[]; loads: number; ready: number; elsewhereReady: number; otherPort: number },
