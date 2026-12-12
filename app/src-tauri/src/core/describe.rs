@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn new_files_default_to_both_ticks_on_and_old_databases_are_upgraded() {
+    fn an_upgraded_old_database_has_the_ai_tick_on_and_fictional_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         {
@@ -219,7 +219,7 @@ mod tests {
         }
         let conn = state::open_db(&path).unwrap();
         let rows = state::files_to_describe(&conn).unwrap();
-        assert_eq!((rows[0].title.as_str(), rows[0].generative_ai, rows[0].fictional), ("Old title", true, true));
+        assert_eq!((rows[0].title.as_str(), rows[0].generative_ai, rows[0].fictional), ("Old title", true, false));
     }
 
     fn title_and_flags(conn: &Connection, name: &str) -> (String, bool, bool) {
@@ -263,5 +263,30 @@ mod tests {
         let on = state::AiEdit { generative_ai: Some(true), fictional: None, label: "Generative AI" };
         state::bulk_edit(&conn, &names(&["a.jpg"]), "", None, None, on).unwrap();
         assert_eq!(title_and_flags(&conn, "a.jpg").0, "Fox Generative AI");
+    }
+
+    #[test]
+    fn bulk_fictional_is_ticked_only_where_generative_ai_ends_up_on() {
+        let conn = db_with(&[("on.jpg", "pending", "Fox", &["k"]), ("off.jpg", "pending", "Owl", &["k"])]);
+        conn.execute("UPDATE files SET fictional = 0", []).unwrap();
+        conn.execute("UPDATE files SET generative_ai = 0 WHERE filename = 'off.jpg'", []).unwrap();
+        let both = names(&["on.jpg", "off.jpg"]);
+        let edit = |generative_ai, fictional| {
+            let ai = state::AiEdit { generative_ai, fictional, label: "Generative AI" };
+            state::bulk_edit(&conn, &both, "", None, None, ai).unwrap();
+        };
+        let fictional = |name| title_and_flags(&conn, name).2;
+
+        edit(None, Some(true));
+        assert_eq!((fictional("on.jpg"), fictional("off.jpg")), (true, false));
+        // the same edit turns the AI tick off: nothing is added, and an existing tick is left as it is
+        edit(Some(false), Some(true));
+        assert_eq!((fictional("on.jpg"), fictional("off.jpg")), (true, false));
+        // unticking applies everywhere
+        edit(None, Some(false));
+        assert_eq!((fictional("on.jpg"), fictional("off.jpg")), (false, false));
+        // the same edit turns the AI tick on
+        edit(Some(true), Some(true));
+        assert_eq!((fictional("on.jpg"), fictional("off.jpg")), (true, true));
     }
 }

@@ -342,6 +342,41 @@ describe('fillSelected', () => {
     await expect(fill({ ...OPTIONS, save: true })).rejects.toThrow(/Save work не завершилась/)
   })
 
+  const releases = (value: 'yes' | 'no') => el<HTMLInputElement>(`[data-t="has-release-${value}"]`)
+
+  it.each([true, false])('answers «No» to the releases question (generative AI %s)', async (generativeAi) => {
+    releases('yes').checked = true
+    await fill({ ...OPTIONS, generativeAi, fictional: false })
+    expect(releases('no').checked).toBe(true)
+    expect(releases('yes').checked).toBe(false)
+  })
+
+  it('skips the releases question silently when the portal does not ask it', async () => {
+    el('[data-t="content-tagger-releases-area"]').remove()
+    const steps = await fill()
+    expect(steps.some((step) => /Recognizable/.test(step))).toBe(false)
+    expect(steps.at(-1)).toBe('значения проверены после заполнения')
+  })
+
+  it('answers a releases question that appears with the AI tick, before Save work', async () => {
+    const area = el('[data-t="content-tagger-releases-area"]')
+    area.remove()
+    ai().addEventListener('click', () => el('[data-t="content-side-panel"]').append(area))
+    let answeredAtSave = false
+    save().disabled = false
+    save().addEventListener('click', () => {
+      answeredAtSave = releases('no').checked
+      save().disabled = true
+    })
+    await fill({ ...OPTIONS, save: true })
+    expect(answeredAtSave).toBe(true)
+  })
+
+  it('verifies the releases answer: one that the portal drops is set again, then fails', async () => {
+    releases('no').addEventListener('click', () => setTimeout(() => (releases('no').checked = false), 5))
+    await expect(fill()).rejects.toThrow(/ожидалось: .*releases «No» да.*в портале: .*releases «No» нет/)
+  })
+
   it('unticks generative AI when it was requested off', async () => {
     ai().checked = true
     await fill({ ...OPTIONS, generativeAi: false, fictional: false })

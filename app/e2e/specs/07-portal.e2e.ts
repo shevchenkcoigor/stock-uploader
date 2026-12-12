@@ -98,7 +98,7 @@ describe('the portal fill', () => {
     expect(await portalHandles()).toHaveLength(1)
     const { saved } = await portal.state()
     expect(saved).toEqual([
-      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: false, releases: 'no' },
     ])
     // back to the uploaded state for the cases below
     unfillFiles()
@@ -133,7 +133,7 @@ describe('the portal fill', () => {
 
     const { saved, loads } = await portal.state()
     expect(saved).toEqual([
-      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: false, releases: 'no' },
     ])
     expect(loads).toBe(1) // nothing was missing for the whole group, so no reload
     await screenshot('portal-skipped')
@@ -160,8 +160,8 @@ describe('the portal fill', () => {
     const { saved, loads } = await portal.state()
     expect(loads).toBe(2)
     expect(saved).toEqual([
-      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
-      { names: [SECOND], type: 'Illustrations', category: 'Buildings and Architecture', generativeAi: true, fictional: true },
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: false, releases: 'no' },
+      { names: [SECOND], type: 'Illustrations', category: 'Buildings and Architecture', generativeAi: true, fictional: false, releases: 'no' },
     ])
     await screenshot('portal-filled')
   })
@@ -183,8 +183,8 @@ describe('the portal fill', () => {
     const { saved, loads } = await portal.state()
     expect(loads).toBe(1) // both files were found by paging, no reload
     expect(saved).toEqual([
-      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
-      { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
+      { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: false, releases: 'no' },
+      { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: true, fictional: false, releases: 'no' },
     ])
     await screenshot('portal-paged')
   })
@@ -192,8 +192,11 @@ describe('the portal fill', () => {
   it('fills each file with its own ticks from the card', async () => {
     requeueFiles()
     await setGroup(SECOND, '1', 'photo')
-    // second.jpg: no Generative AI, so no fictional either; first.jpg keeps both
+    // first.jpg gets the fictional tick (off by default); second.jpg has no Generative AI, so no fictional either
     await openPage('2. Описание')
+    await rowOf(FIRST).$('span.font-mono').click()
+    await field('Вымышленные люди и объекты').click()
+    await browser.waitUntil(() => storedFiles().find((file) => file.filename === FIRST)?.fictional === true)
     await rowOf(SECOND).$('span.font-mono').click()
     await field('Generative AI').click()
     await browser.waitUntil(() => storedFiles().find((file) => file.filename === SECOND)?.generativeAi === false)
@@ -206,8 +209,8 @@ describe('the portal fill', () => {
     const { saved } = await portal.state()
     expect(saved).toEqual(
       expect.arrayContaining([
-        { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true },
-        { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: false, fictional: false },
+        { names: [FIRST], type: 'Photos', category: 'Animals', generativeAi: true, fictional: true, releases: 'no' },
+        { names: [SECOND], type: 'Photos', category: 'Animals', generativeAi: false, fictional: false, releases: 'no' },
       ]),
     )
     await browser.waitUntil(counterIs('Заполнено 2 из 2'))

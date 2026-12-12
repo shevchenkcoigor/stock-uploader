@@ -51,6 +51,8 @@ export interface Saved {
   category: string
   generativeAi: boolean
   fictional: boolean
+  /** The answer to «Recognizable people or property?»; empty while there is none. */
+  releases: string
 }
 
 interface Values {
@@ -58,6 +60,8 @@ interface Values {
   category: string
   generativeAi: boolean
   fictional: boolean
+  /** The answer to «Recognizable people or property?»; empty while there is none. */
+  releases: string
 }
 
 interface Stored {
@@ -92,6 +96,7 @@ const categoryButton = document.querySelector('[data-t="content-tagger-category-
 const ai = document.getElementById('content-tagger-generative-ai-checkbox')
 const fictional = document.getElementById('content-tagger-generative-ai-property-release-checkbox')
 const save = document.querySelector('[data-t="save-work"]')
+const releases = [...document.querySelectorAll('input[name="hasReleases"]')]
 const nameOf = (id) => files.find((file) => file.id === id).name
 
 function showCategory() {
@@ -100,11 +105,12 @@ function showCategory() {
 
 function loadPanel() {
   const first = files.find((file) => file.id === selected[0])
-  const values = first ? first.values : { type: 'Photos', category: '', generativeAi: false, fictional: false }
+  const values = first ? first.values : { type: 'Photos', category: '', generativeAi: false, fictional: false, releases: '' }
   typeSelect.value = [...typeSelect.options].find((option) => option.text === values.type).value
   categorySelect.value = [...categorySelect.options].find((option) => option.text === values.category).value
   ai.checked = values.generativeAi
   fictional.checked = values.fictional
+  for (const radio of releases) radio.checked = radio.value === values.releases
   fictional.closest('[data-t="content-tagger-generative-ai-property-release"]').hidden = !ai.checked
   showCategory()
   save.disabled = true
@@ -191,7 +197,7 @@ const changed = () => {
   save.disabled = selected.length === 0
   showCategory()
 }
-for (const control of [typeSelect, categorySelect, ai, fictional]) control.addEventListener('change', changed)
+for (const control of [typeSelect, categorySelect, ai, fictional, ...releases]) control.addEventListener('change', changed)
 ai.addEventListener('change', () => {
   fictional.closest('[data-t="content-tagger-generative-ai-property-release"]').hidden = !ai.checked
 })
@@ -202,6 +208,7 @@ save.addEventListener('click', async () => {
     category: categorySelect.selectedOptions[0].text,
     generativeAi: ai.checked,
     fictional: ai.checked && fictional.checked,
+    releases: releases.find((radio) => radio.checked)?.value ?? '',
   }
   await fetch('/__control/save', { method: 'POST', body: JSON.stringify({ ids: selected, values }) })
   for (const id of selected) files.find((file) => file.id === id).values = values
@@ -250,6 +257,11 @@ function page(shown: Stored[], generation: number, pageSize: number): string {
       <input type="checkbox" id="content-tagger-generative-ai-property-release-checkbox">
       <label for="content-tagger-generative-ai-property-release-checkbox">People and Property are fictional</label>
     </div>
+    <div data-t="content-tagger-releases-area">
+      <div data-t="release-title">Recognizable people or property?</div>
+      <label><input data-t="has-release-yes" type="radio" value="yes" name="hasReleases">Yes</label>
+      <label><input data-t="has-release-no" type="radio" value="no" name="hasReleases">No</label>
+    </div>
     <div data-t="asset-sidebar-footer-file-ids">File ID(s): <span> - </span>Original name(s): </div>
     <button type="button" data-t="save-work" disabled>Save work</button>
   </div>
@@ -271,7 +283,7 @@ export interface FakePortal {
 export async function startFakePortal(): Promise<FakePortal> {
   const stored: Stored[] = portalFiles.map((file) => ({
     ...file,
-    values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
+    values: { type: 'Photos', category: '', generativeAi: false, fictional: false, releases: '' },
   }))
   let pageSize = 100 // the real portal shows 100 tiles per page; one page means no paginator in the fake
   let fillers: Stored[] = []
@@ -334,7 +346,7 @@ export async function startFakePortal(): Promise<FakePortal> {
             fillers = Array.from({ length: wanted.fillers ?? 0 }, (_, index) => ({
               id: FILLER_ID + index,
               name: `filler-${index + 1}.jpg`,
-              values: { type: 'Photos', category: '', generativeAi: false, fictional: false },
+              values: { type: 'Photos', category: '', generativeAi: false, fictional: false, releases: '' },
             }))
             loads = 0
             pendingGoto = ''
@@ -342,7 +354,7 @@ export async function startFakePortal(): Promise<FakePortal> {
             ready = 0
             generation += 1
             saved = []
-            for (const file of stored) file.values = { type: 'Photos', category: '', generativeAi: false, fictional: false }
+            for (const file of stored) file.values = { type: 'Photos', category: '', generativeAi: false, fictional: false, releases: '' }
             return json({})
           }
           case '/__control/save': {

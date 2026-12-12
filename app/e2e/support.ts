@@ -111,13 +111,13 @@ export const statuses = () => storedFiles().map((file) => file.status)
 /** Puts the files a portal fill marked `filled` back to `uploaded`, so the next fill takes them again. */
 export function unfillFiles(): void {
   // the ticks go back to the defaults too, so a case that changed them does not leak into the next one
-  withDatabase(false, (db) => db.exec("UPDATE files SET status = 'uploaded' WHERE status = 'filled'; UPDATE files SET generative_ai = 1, fictional = 1"))
+  withDatabase(false, (db) => db.exec("UPDATE files SET status = 'uploaded' WHERE status = 'filled'; UPDATE files SET generative_ai = 1, fictional = 0"))
 }
 
 /** Puts the uploaded and filled files back to `pending`, so the next upload sends them again and fills the portal for them. */
 export function requeueFiles(): void {
   withDatabase(false, (db) =>
-    db.exec("UPDATE files SET status = 'pending' WHERE status IN ('uploaded', 'filled'); UPDATE files SET generative_ai = 1, fictional = 1"),
+    db.exec("UPDATE files SET status = 'pending' WHERE status IN ('uploaded', 'filled'); UPDATE files SET generative_ai = 1, fictional = 0"),
   )
 }
 

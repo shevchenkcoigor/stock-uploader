@@ -65,5 +65,7 @@ describe('a database from an older release', () => {
 
     expect(fileColumns()).toEqual(expect.arrayContaining(ADDED))
     expect(storedFiles().map((file) => file.generativeAi)).toEqual([true, true])
+    // the column comes back with its old default of 1; the upgrade to version 2 turns the tick off
+    expect(storedFiles().map((file) => file.fictional)).toEqual([false, false])
   })
 })

@@ -16,10 +16,20 @@ describe('BulkBar', () => {
   test('sends the chosen AI ticks and nothing else', async () => {
     const onApply = bar(2)
     const user = userEvent.setup()
-    await user.selectOptions(screen.getByLabelText('Generative AI'), 'off')
+    await user.selectOptions(screen.getByLabelText('Generative AI'), 'on')
     await user.selectOptions(screen.getByLabelText('Вымышленные люди и объекты'), 'on')
     await user.click(screen.getByRole('button', { name: 'Пометить' }))
-    expect(onApply).toHaveBeenCalledWith('', null, null, null, { generativeAi: false, fictional: true })
+    expect(onApply).toHaveBeenCalledWith('', null, null, null, { generativeAi: true, fictional: true })
+  })
+
+  test('hides the fictional select with Generative AI off and does not send its value', async () => {
+    const onApply = bar(2)
+    const user = userEvent.setup()
+    await user.selectOptions(screen.getByLabelText('Вымышленные люди и объекты'), 'on')
+    await user.selectOptions(screen.getByLabelText('Generative AI'), 'off')
+    expect(screen.queryByLabelText('Вымышленные люди и объекты')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Пометить' }))
+    expect(onApply).toHaveBeenCalledWith('', null, null, null, { generativeAi: false })
   })
 
   test('waits for two files', async () => {

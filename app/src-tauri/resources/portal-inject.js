@@ -15,6 +15,7 @@ var StockPortalBundle = (function(exports) {
 		categoryButton: "[data-t=\"content-tagger-category-wrapper\"] button[data-t=\"content-tagger-category-select\"]",
 		generativeAi: "input#content-tagger-generative-ai-checkbox",
 		fictional: "[data-t=\"content-tagger-generative-ai-property-release\"] input#content-tagger-generative-ai-property-release-checkbox",
+		noReleases: "[data-t=\"content-tagger-releases-area\"] input[type=\"radio\"][data-t=\"has-release-no\"]",
 		saveWork: "button[data-t=\"save-work\"]",
 		fileIds: "[data-t=\"asset-sidebar-footer-file-ids\"]",
 		submit: "button[data-t=\"submit-moderation-button\"]"
@@ -152,6 +153,7 @@ var StockPortalBundle = (function(exports) {
 			contentType: contentTypeOf(doc),
 			generativeAi,
 			fictional: generativeAi?.checked ? doc.querySelector(SELECTORS.fictional) : null,
+			noReleases: doc.querySelector(SELECTORS.noReleases),
 			saveWork: doc.querySelector(SELECTORS.saveWork),
 			fileIds: fileIdsOf(doc),
 			hasSubmit: doc.querySelector(SELECTORS.submit) !== null
@@ -486,6 +488,7 @@ var StockPortalBundle = (function(exports) {
 			categoryLabel: found.category ? label(found.category) : "",
 			ai: found.generativeAi?.checked ?? null,
 			fictional: found.fictional?.checked ?? null,
+			noReleases: found.noReleases?.checked ?? null,
 			saveDisabled: found.saveWork?.disabled ?? null,
 			ids: [...footerFileIds(doc) ?? []].sort().join(",")
 		};
@@ -531,16 +534,16 @@ var StockPortalBundle = (function(exports) {
 		photo: "Photos",
 		illustration: "Illustrations"
 	};
-	function describeState(type, category, ai, fictional) {
-		return `тип файла «${type}», категория «${category}», AI ${ai ? "да" : "нет"}, fictional ${fictional ? "да" : "нет"}`;
+	function describeState(type, category, ai, fictional, noReleases) {
+		return `тип файла «${type}», категория «${category}», AI ${ai ? "да" : "нет"}, fictional ${fictional ? "да" : "нет"}${noReleases === null ? "" : `, releases «No» ${noReleases ? "да" : "нет"}`}`;
 	}
 	/** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
 	function mismatch(doc, options, categoryValue) {
 		const state = panelState(doc);
 		const fictional = options.generativeAi && options.fictional;
 		const typeText = CONTENT_TYPE_NAME[options.contentType];
-		if (locatePortal(doc).contentType?.matches(options.contentType) === true && state.categoryValue === categoryValue && state.categoryLabel === options.category && (state.ai ?? false) === options.generativeAi && (state.fictional ?? false) === fictional) return null;
-		return `ожидалось: ${describeState(typeText, options.category, options.generativeAi, fictional)}; в портале: ${describeState(state.contentTypeLabel, state.categoryLabel, state.ai ?? false, state.fictional ?? false)}`;
+		if (locatePortal(doc).contentType?.matches(options.contentType) === true && state.categoryValue === categoryValue && state.categoryLabel === options.category && (state.ai ?? false) === options.generativeAi && (state.fictional ?? false) === fictional && state.noReleases !== false) return null;
+		return `ожидалось: ${describeState(typeText, options.category, options.generativeAi, fictional, state.noReleases === null ? null : true)}; в портале: ${describeState(state.contentTypeLabel, state.categoryLabel, state.ai ?? false, state.fictional ?? false, state.noReleases)}`;
 	}
 	async function apply(doc, options, timing, steps) {
 		await setContentType(doc, options.contentType, timing, steps);
@@ -550,6 +553,7 @@ var StockPortalBundle = (function(exports) {
 			if (!await waitFor(() => locatePortal(doc).fictional, timing.fictionalMs, timing.pollMs, timing.cancel)) throw new Error("флажок «People and Property are fictional» не появился");
 			await setChecked(() => locatePortal(doc).fictional, true, "People and Property are fictional", timing, steps);
 		} else if (locatePortal(doc).fictional?.checked) await setChecked(() => locatePortal(doc).fictional, false, "People and Property are fictional", timing, steps);
+		if (locatePortal(doc).noReleases) await setChecked(() => locatePortal(doc).noReleases, true, "Recognizable people or property: No", timing, steps);
 	}
 	/** Reads the panel back after it settles and compares it with the request; the caller decides what to do. */
 	async function readBack(doc, options, ids, timing) {

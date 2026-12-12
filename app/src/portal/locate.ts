@@ -58,6 +58,8 @@ export interface PortalElements {
   readonly generativeAi: HTMLInputElement | null
   /** "People and Property are fictional"; null unless `generativeAi` is checked. */
   readonly fictional: HTMLInputElement | null
+  /** The «No» answer of «Recognizable people or property?»; null when the portal does not ask. «Yes» is not handled. */
+  readonly noReleases: HTMLInputElement | null
   /** Disabled while nothing changed. */
   readonly saveWork: HTMLButtonElement | null
   readonly fileIds: FileIds | null
@@ -86,6 +88,7 @@ const SELECTORS = {
   generativeAi: 'input#content-tagger-generative-ai-checkbox',
   fictional:
     '[data-t="content-tagger-generative-ai-property-release"] input#content-tagger-generative-ai-property-release-checkbox',
+  noReleases: '[data-t="content-tagger-releases-area"] input[type="radio"][data-t="has-release-no"]',
   saveWork: 'button[data-t="save-work"]',
   fileIds: '[data-t="asset-sidebar-footer-file-ids"]',
   submit: 'button[data-t="submit-moderation-button"]',
@@ -250,6 +253,7 @@ export function locatePortal(doc: Document): PortalElements {
     contentType: contentTypeOf(doc),
     generativeAi,
     fictional: generativeAi?.checked ? doc.querySelector<HTMLInputElement>(SELECTORS.fictional) : null,
+    noReleases: doc.querySelector<HTMLInputElement>(SELECTORS.noReleases),
     saveWork: doc.querySelector<HTMLButtonElement>(SELECTORS.saveWork),
     fileIds: fileIdsOf(doc),
     hasSubmit: doc.querySelector(SELECTORS.submit) !== null,
