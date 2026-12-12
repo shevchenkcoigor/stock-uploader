@@ -287,6 +287,11 @@ fn stop_job(window: &Webview) -> Option<portal::PortalState> {
     last
 }
 
+/// Whether the portal webview was closed (by the user or the app) since `window` was taken.
+fn is_closed(window: &Webview) -> bool {
+    window.app_handle().get_webview(PORTAL_LABEL).is_none()
+}
+
 /// Makes sure the window is on the Uploads page. Another page of the portal is navigated to the target; another site (login) is left
 /// alone and reported as a wrong page. Returns the result to give back when the fill must not start.
 fn ensure_uploads_page(window: &Webview, cancel: &AtomicBool) -> AppResult<Option<PortalFillResult>> {
@@ -304,6 +309,9 @@ fn ensure_uploads_page(window: &Webview, cancel: &AtomicBool) -> AppResult<Optio
                     portal::uploads_failed_error(&now)
                 };
                 return Ok(Some(error_result(message)));
+            }
+            if is_closed(window) {
+                return Ok(Some(error_result(portal::PORTAL_CLOSED)));
             }
             let now = window.url().map_err(|error| AppError::Check(error.to_string()))?;
             Ok(match portal::page_check(&now, &target) {
@@ -323,6 +331,13 @@ fn fill_blocking(
 ) -> AppResult<PortalFillResult> {
     let job_id = new_job_id();
     let options = FillOptions { job_id: &job_id, ..*options };
+    // Before the first page arrives the webview drops every answer; a login redirect is also over by then.
+    match await_page(window, cancel) {
+        portal::LoadWait::Loaded => {}
+        portal::LoadWait::Cancelled => return Ok(error_result(portal::CANCELLED)),
+        portal::LoadWait::TimedOut => return Ok(error_result(portal::NOT_LOADED)),
+        portal::LoadWait::Closed => return Ok(error_result(portal::PORTAL_CLOSED)),
+    }
     if let Some(result) = ensure_uploads_page(window, cancel)? {
         return Ok(result);
     }
@@ -354,7 +369,13 @@ fn fill_blocking(
                 skipped: Vec::new(),
             });
         }
-        let state = portal::parse_state(&query(window, portal::STATE_CALL)?).map_err(AppError::Check)?;
+        let answer = match query(window, portal::STATE_CALL) {
+            Err(_) if is_closed(window) => {
+                return Ok(PortalFillResult { steps: last_steps, ..error_result(portal::PORTAL_CLOSED) });
+            }
+            answer => answer?,
+        };
+        let state = portal::parse_state(&answer).map_err(AppError::Check)?;
         if state.job_id.as_deref() == Some(job_id.as_str()) {
             if state.steps != last_steps {
                 let _ = app.emit(PROGRESS_EVENT, &state.steps);
@@ -463,7 +484,7 @@ const RETRY_PAUSE_SECS: u32 = 20;
 /// Window tests use a short pause so a deferred group does not stall the run.
 #[cfg(feature = "e2e")]
 const RETRY_PAUSE_SECS: u32 = 1;
-/// How long to wait for the reloaded page to finish loading.
+/// How long to wait for a page to finish loading.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn error_result(message: impl Into<String>) -> PortalFillResult {
@@ -497,23 +518,26 @@ fn reload_and_wait(window: &Webview, cancel: &AtomicBool) -> bool {
     wait_loaded(window, cancel)
 }
 
-/// Waits (bounded by `LOAD_TIMEOUT`) until the page reports `complete`; false when cancelled.
+/// Waits (bounded by `LOAD_TIMEOUT`, cancellable) for the page in the webview.
+fn await_page(window: &Webview, cancel: &AtomicBool) -> portal::LoadWait {
+    portal::wait_for_page(
+        || {
+            if is_closed(window) {
+                return portal::PageLoad::Closed;
+            }
+            query(window, portal::LOAD_STATE_CALL)
+                .map_or(portal::PageLoad::Absent, |value| portal::parse_page_load(&value))
+        },
+        || cancel.load(Ordering::SeqCst),
+        LOAD_TIMEOUT,
+        POLL_INTERVAL,
+    )
+}
+
+/// Waits for the page that a navigation or reload brings; false when cancelled.
 fn wait_loaded(window: &Webview, cancel: &AtomicBool) -> bool {
     // Give the navigation time to start, so the old page is not read as loaded.
-    if !pause(cancel, 2) {
-        return false;
-    }
-    let started = Instant::now();
-    while started.elapsed() < LOAD_TIMEOUT {
-        if cancel.load(Ordering::SeqCst) {
-            return false;
-        }
-        if query(window, "document.readyState").is_ok_and(|state| state.contains("complete")) {
-            return true;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    true
+    pause(cancel, 2) && await_page(window, cancel) != portal::LoadWait::Cancelled
 }
 
 /// How one pass over a group ended.

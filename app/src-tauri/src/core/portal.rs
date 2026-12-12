@@ -1,7 +1,7 @@
 //! Pure helpers for driving the Adobe Stock portal page: the options sent to the injected script and the
 //! parsing of the state it reports back. No Tauri types.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,76 @@ pub fn parse_state(callback_value: &str) -> Result<PortalState, String> {
         return Err(NOT_RUNNING.to_string());
     }
     Ok(state)
+}
+
+/// The expression that tells how far the page is loaded. The blank page a webview starts with is `complete` too,
+/// so it counts as no page.
+pub const LOAD_STATE_CALL: &str = r#"location.protocol === "about:" ? "" : document.readyState"#;
+
+/// How far the page in the portal webview is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLoad {
+    /// No page answers: the first one has not arrived yet (the webview drops the answer until then).
+    Absent,
+    /// The page is there, but not all of it.
+    Loading,
+    Complete,
+    /// The portal webview is gone: there is nothing left to wait for.
+    Closed,
+}
+
+/// Reads what `eval_with_callback` delivers for `LOAD_STATE_CALL`.
+pub fn parse_page_load(callback_value: &str) -> PageLoad {
+    match serde_json::from_str::<String>(callback_value).as_deref() {
+        Ok("complete") => PageLoad::Complete,
+        Ok("loading" | "interactive") => PageLoad::Loading,
+        _ => PageLoad::Absent,
+    }
+}
+
+/// How waiting for the page ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadWait {
+    /// There is a page to work with.
+    Loaded,
+    Cancelled,
+    /// No page arrived in time.
+    TimedOut,
+    /// The portal was closed.
+    Closed,
+}
+
+/// The error for a page that did not arrive in time.
+pub const NOT_LOADED: &str = "страница портала не загрузилась, проверьте сеть и попробуйте ещё раз";
+
+/// The error for a portal that was closed during a run.
+pub const PORTAL_CLOSED: &str = "окно портала закрыто, заполнение прервано";
+
+/// Asks `probe` every `poll` until the page is complete. A page that is still loading after `timeout` is used as it
+/// is (a hanging image or tracker must not stop the fill); only no page at all is `TimedOut`. A closed portal
+/// ends the wait at once.
+pub fn wait_for_page(
+    mut probe: impl FnMut() -> PageLoad,
+    cancelled: impl Fn() -> bool,
+    timeout: Duration,
+    poll: Duration,
+) -> LoadWait {
+    let started = Instant::now();
+    loop {
+        if cancelled() {
+            return LoadWait::Cancelled;
+        }
+        let load = probe();
+        match load {
+            PageLoad::Complete => return LoadWait::Loaded,
+            PageLoad::Closed => return LoadWait::Closed,
+            PageLoad::Absent | PageLoad::Loading => {}
+        }
+        if started.elapsed() >= timeout {
+            return if load == PageLoad::Loading { LoadWait::Loaded } else { LoadWait::TimedOut };
+        }
+        std::thread::sleep(poll);
+    }
 }
 
 /// Start of the error that the page script gives when the files are not on the current Uploads page.
@@ -595,6 +665,61 @@ pub fn mark_group_filled(conn: &Connection, category: &str, files: &[String], sk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `wait_for_page` over the given answers; the last one repeats.
+    fn wait_over(answers: &[PageLoad], timeout: Duration) -> (LoadWait, usize) {
+        let mut asked = 0;
+        let probe = || {
+            let answer = answers[asked.min(answers.len() - 1)];
+            asked += 1;
+            answer
+        };
+        let outcome = wait_for_page(probe, || false, timeout, Duration::ZERO);
+        (outcome, asked)
+    }
+
+    #[test]
+    fn page_load_answers_are_read() {
+        assert_eq!(parse_page_load(r#""complete""#), PageLoad::Complete);
+        assert_eq!(parse_page_load(r#""loading""#), PageLoad::Loading);
+        assert_eq!(parse_page_load(r#""interactive""#), PageLoad::Loading);
+        for none in [r#""""#, "", "null", "junk"] {
+            assert_eq!(parse_page_load(none), PageLoad::Absent, "{none}");
+        }
+    }
+
+    #[test]
+    fn waits_until_the_page_is_complete() {
+        let answers = [PageLoad::Absent, PageLoad::Absent, PageLoad::Loading, PageLoad::Complete];
+        assert_eq!(wait_over(&answers, Duration::from_secs(60)), (LoadWait::Loaded, 4));
+    }
+
+    #[test]
+    fn a_page_that_never_arrives_times_out() {
+        assert_eq!(wait_over(&[PageLoad::Absent], Duration::ZERO), (LoadWait::TimedOut, 1));
+    }
+
+    #[test]
+    fn a_closed_portal_ends_the_wait_at_once() {
+        let answers = [PageLoad::Absent, PageLoad::Closed, PageLoad::Complete];
+        assert_eq!(wait_over(&answers, Duration::from_secs(60)), (LoadWait::Closed, 2));
+    }
+
+    #[test]
+    fn a_page_still_loading_at_the_deadline_is_used() {
+        assert_eq!(wait_over(&[PageLoad::Loading], Duration::ZERO), (LoadWait::Loaded, 1));
+    }
+
+    #[test]
+    fn cancel_stops_the_wait() {
+        let asked = std::cell::Cell::new(0);
+        let probe = || {
+            asked.set(asked.get() + 1);
+            PageLoad::Absent
+        };
+        let outcome = wait_for_page(probe, || asked.get() == 2, Duration::from_secs(60), Duration::ZERO);
+        assert_eq!((outcome, asked.get()), (LoadWait::Cancelled, 2));
+    }
 
     fn url(text: &str) -> Url {
         text.parse().unwrap()

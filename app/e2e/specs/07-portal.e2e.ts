@@ -88,6 +88,8 @@ describe('the portal fill', () => {
   it('fills with the portal closed: the fill opens the portal itself and the file becomes «Заполнен»', async () => {
     await closePortalWindows() // an earlier spec may have left one
     await portal.reset([FIRST])
+    // the fill starts while the portal's first page is still on its way, and waits for it
+    await portal.slowPage(3000)
     expect(await portalHandles()).toHaveLength(0)
     await button('Загрузить').click()
     // the portal opened for the fill (in the test build it is a window, which the app does not close itself)
