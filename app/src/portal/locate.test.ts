@@ -87,6 +87,13 @@ describe('portal locators', () => {
     expect(locatePortal(document).fictional).toBeNull()
   })
 
+  it('finds the «No» answer of the releases question, and nothing when it is not asked', () => {
+    expect(locatePortal(document).noReleases?.value).toBe('no')
+    element('[data-t="content-tagger-releases-area"]').remove()
+    expect(locatePortal(document).noReleases).toBeNull()
+    expect(preflightPanel(document).ok).toBe(true)
+  })
+
   it('finds the save button and only reports whether submit exists', () => {
     const found = locatePortal(document)
     expect(found.saveWork?.disabled).toBe(true)

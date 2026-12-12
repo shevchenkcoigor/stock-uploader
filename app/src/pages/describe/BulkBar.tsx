@@ -29,13 +29,15 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
   const [generativeAi, setGenerativeAi] = useState('')
   const [fictional, setFictional] = useState('')
   const enabled = marked >= MIN_BULK
+  // The fictional tick means nothing without Generative AI: its select is hidden and its value is not sent.
+  const showFictional = generativeAi !== 'off'
 
   const apply = () => {
     const word = tag.trim()
     if (!enabled || (!word && !category && !contentType && !status && !generativeAi && !fictional)) return
     const ticks: AiTicks = {}
     if (generativeAi) ticks.generativeAi = generativeAi === 'on'
-    if (fictional) ticks.fictional = fictional === 'on'
+    if (showFictional && fictional) ticks.fictional = fictional === 'on'
     onApply(word, category || null, (contentType || null) as ContentType | null, status || null, ticks)
     setTag('')
     setCategory('')
@@ -109,17 +111,19 @@ export function BulkBar({ marked, total, onToggleAll, onApply, showSelectAll }: 
         <option value="on">Generative AI: вкл</option>
         <option value="off">Generative AI: выкл</option>
       </select>
-      <select
-        value={fictional}
-        disabled={!enabled}
-        aria-label="Вымышленные люди и объекты"
-        onChange={(event) => setFictional(event.target.value)}
-        className={selectClass}
-      >
-        <option value="">Вымышленные</option>
-        <option value="on">Вымышленные: вкл</option>
-        <option value="off">Вымышленные: выкл</option>
-      </select>
+      {showFictional && (
+        <select
+          value={fictional}
+          disabled={!enabled}
+          aria-label="Вымышленные люди и объекты"
+          onChange={(event) => setFictional(event.target.value)}
+          className={selectClass}
+        >
+          <option value="">Вымышленные</option>
+          <option value="on">Вымышленные: вкл</option>
+          <option value="off">Вымышленные: выкл</option>
+        </select>
+      )}
       <button
         type="button"
         disabled={!enabled}

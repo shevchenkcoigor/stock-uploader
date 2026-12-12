@@ -122,7 +122,7 @@ type Migration = fn(&Connection) -> AppResult<()>;
 /// Numbered schema steps: `MIGRATIONS[n]` takes the database from version `n` to `n + 1`. Append only; never
 /// edit or reorder a released step. `SCHEMA` is the frozen shape of version 1 (do not change it for later
 /// versions: add a step instead). Databases of 0.1.x and 0.2.x carry version 0 and are the input of step 1.
-const MIGRATIONS: [Migration; 1] = [initial_schema];
+const MIGRATIONS: [Migration; 2] = [initial_schema, fictional_off_by_default];
 
 const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -130,6 +130,17 @@ const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 fn initial_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA)?;
     add_missing_columns(conn)
+}
+
+/// Version 2: the «fictional» tick is off unless a person sets it. Resets the files not yet filled in the portal;
+/// invalid ones too, because a rescan can bring them back with the tick they have. The column's `DEFAULT` is
+/// still 1, so inserts must set the value.
+fn fictional_off_by_default(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "UPDATE files SET fictional = 0 WHERE status IN (?, ?, ?, ?, ?)",
+        [NEEDS_METADATA, REVIEW, PENDING, UPLOADED, INVALID],
+    )?;
+    Ok(())
 }
 
 fn user_version(conn: &Connection) -> AppResult<i64> {
@@ -349,9 +360,10 @@ struct Registration<'a> {
 fn upsert(conn: &Connection, entry: &Registration) -> AppResult<()> {
     let keywords = entry.item.map(|item| keywords_json(&item.keywords)).unwrap_or_else(|| "[]".to_string());
     conn.execute(
+        // `fictional` is set here (the column's default is 1) and kept on conflict: it is the person's choice
         "INSERT INTO files (path, filename, sha256, size, mtime_ns, root, title, keywords, category,
-                            status, error, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            status, error, updated_at, fictional)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(path) DO UPDATE SET
             filename=excluded.filename, sha256=excluded.sha256, size=excluded.size,
             mtime_ns=excluded.mtime_ns, root=excluded.root, title=excluded.title,
@@ -602,6 +614,8 @@ pub fn update_metadata(
 
 /// Adds one keyword to, and/or sets the category, the File type and/or the AI ticks of, several files; returns how many
 /// were touched. The keyword is appended (never twice, at most MAX_KEYWORDS), the category and type replace the old ones.
+/// Ticking `fictional` skips files whose `generative_ai` ends up off: no card shows it there, and turning the AI tick on
+/// later would declare it unnoticed.
 pub fn bulk_edit(
     conn: &Connection,
     filenames: &[String],
@@ -618,9 +632,9 @@ pub fn bulk_edit(
     let tx = conn.unchecked_transaction()?;
     let mut changed = 0;
     for filename in filenames {
-        let row: Option<(String, String, String)> = tx
+        let row: Option<(String, String, String, bool)> = tx
             .query_row(
-                "SELECT title, keywords, category FROM files WHERE filename = ? AND status IN (?, ?, ?, ?, ?)",
+                "SELECT title, keywords, category, generative_ai FROM files WHERE filename = ? AND status IN (?, ?, ?, ?, ?)",
                 params![
                     filename,
                     EDITABLE_STATUSES[0],
@@ -629,16 +643,18 @@ pub fn bulk_edit(
                     EDITABLE_STATUSES[3],
                     EDITABLE_STATUSES[4]
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((title, raw_keywords, old_category)) = row else { continue };
+        let Some((title, raw_keywords, old_category, was_ai)) = row else { continue };
+        let fictional = ai.fictional.filter(|&on| !on || ai.generative_ai.unwrap_or(was_ai));
         let mut keywords = parse_keywords(&raw_keywords);
         if !tag.is_empty() && !keywords.iter().any(|word| word == tag) && keywords.len() < super::metadata::MAX_KEYWORDS
         {
             keywords.push(tag.to_string());
         }
-        update_metadata(&tx, filename, &title, &keywords, category.unwrap_or(&old_category), content_type, ai)?;
+        let category = category.unwrap_or(&old_category);
+        update_metadata(&tx, filename, &title, &keywords, category, content_type, AiEdit { fictional, ..ai })?;
         changed += 1;
     }
     tx.commit()?;
@@ -970,6 +986,78 @@ mod schema_tests {
         assert!(needs_upgrade(&raw).is_err());
         assert_eq!(user_version(&raw).unwrap(), LATEST_VERSION + 1);
         assert!(files_columns(&raw).unwrap().is_empty(), "nothing was created");
+    }
+
+    fn fictional_by_name(conn: &Connection) -> Vec<(String, bool)> {
+        let mut stmt = conn.prepare("SELECT filename, fictional FROM files ORDER BY filename").unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn version_2_turns_the_fictional_tick_off_for_files_not_yet_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let statuses = [NEEDS_METADATA, REVIEW, PENDING, UPLOADED, FILLED, SUBMITTED, INVALID];
+        {
+            let conn = Connection::open(&path).unwrap();
+            migrate(&conn, &MIGRATIONS[..1]).unwrap();
+            for status in statuses {
+                conn.execute(
+                    "INSERT INTO files (path, filename, sha256, size, status, updated_at)
+                     VALUES (?1, ?1, ?1, 1, ?1, 't')",
+                    [status],
+                )
+                .unwrap();
+            }
+            assert!(fictional_by_name(&conn).iter().all(|(_, on)| *on), "version 1 defaults to on");
+            assert!(needs_upgrade(&conn).unwrap());
+        }
+
+        let conn = open_db(&path).unwrap();
+
+        let kept: Vec<String> =
+            fictional_by_name(&conn).into_iter().filter(|(_, on)| *on).map(|(name, _)| name).collect();
+        assert_eq!(kept, [FILLED, SUBMITTED]);
+        let ai: i64 = conn.query_row("SELECT min(generative_ai) FROM files", [], |row| row.get(0)).unwrap();
+        assert_eq!(ai, 1);
+
+        // the reset happens once: a tick a person sets afterwards stays
+        conn.execute("UPDATE files SET fictional = 1", []).unwrap();
+        drop(conn);
+        let conn = open_db(&path).unwrap();
+        assert!(fictional_by_name(&conn).iter().all(|(_, on)| *on));
+    }
+
+    #[test]
+    fn scanned_files_start_with_fictional_off_and_a_rescan_keeps_the_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(&dir.path().join("s.db")).unwrap();
+        let images: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(|name| dir.path().join(name)).collect();
+        for image in &images {
+            std::fs::write(image, image.to_string_lossy().as_bytes()).unwrap();
+        }
+        let item = Item {
+            filename: "a.jpg".into(),
+            title: "Fox".into(),
+            keywords: vec!["fox".into()],
+            category: String::new(),
+        };
+        let metadata = HashMap::from([(images[0].clone(), item)]);
+        let check = |image: &Path| if image.ends_with("c.jpg") { vec!["bad".to_string()] } else { Vec::new() };
+        let scan = |conn: &mut Connection| {
+            scan_folder(conn, dir.path(), &images, &metadata, &check, &mut |_, _, _| {}, &|| false).unwrap()
+        };
+        let ticks = |a, b, c| vec![("a.jpg".to_string(), a), ("b.jpg".to_string(), b), ("c.jpg".to_string(), c)];
+
+        scan(&mut conn);
+        assert_eq!(fictional_by_name(&conn), ticks(false, false, false));
+        let ai: i64 = conn.query_row("SELECT min(generative_ai) FROM files", [], |row| row.get(0)).unwrap();
+        assert_eq!(ai, 1);
+
+        conn.execute("UPDATE files SET fictional = 1 WHERE filename = 'b.jpg'", []).unwrap();
+        std::fs::write(&images[1], b"changed content").unwrap();
+        scan(&mut conn);
+        assert_eq!(fictional_by_name(&conn), ticks(false, true, false));
     }
 
     fn add_note(conn: &Connection) -> AppResult<()> {

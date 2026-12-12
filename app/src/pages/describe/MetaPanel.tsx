@@ -91,7 +91,7 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
   const category = draft.category ?? row?.category ?? ''
   const contentType = draft.contentType ?? row?.contentType ?? 'photo'
   const generativeAi = draft.generativeAi ?? row?.generativeAi ?? true
-  const fictional = draft.fictional ?? row?.fictional ?? true
+  const fictional = draft.fictional ?? row?.fictional ?? false
 
   const commit = (next: Partial<Draft>) => {
     if (!row) return
@@ -216,16 +216,18 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
           />
           Generative AI
         </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            disabled={disabled || !generativeAi}
-            checked={generativeAi && fictional}
-            onChange={(event) => commit({ fictional: event.target.checked })}
-            className="size-4 accent-accent"
-          />
-          Вымышленные люди и объекты
-        </label>
+        {generativeAi && (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={fictional}
+              onChange={(event) => commit({ fictional: event.target.checked })}
+              className="size-4 accent-accent"
+            />
+            Вымышленные люди и объекты
+          </label>
+        )}
         <span className={fieldLabel}>Статус</span>
         <select
           value={row?.status ?? ''}

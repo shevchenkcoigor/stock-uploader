@@ -89,26 +89,26 @@ describe('the Describe page', () => {
     const fictional = () => field('Вымышленные люди и объекты')
     const stored = () => storedFiles().find((file) => file.filename === FIRST)
     await expect(ai()).toBeSelected()
-    await expect(fictional()).toBeSelected()
-    await expect(fictional()).toBeEnabled()
+    await expect(fictional()).not.toBeSelected()
+    expect(stored()?.fictional).toBe(false)
 
     await ai().click()
-    await expect(fictional()).toBeDisabled()
+    await expect(fictional()).not.toBeExisting()
     await browser.waitUntil(() => stored()?.generativeAi === false)
     // the label of the Settings is taken off the title, and the card shows the stored title
     await expect(panel().$$('input')[0]).toHaveValue(described.title)
     expect(stored()?.title).toBe(described.title)
 
     await ai().click()
-    await expect(fictional()).toBeEnabled()
+    await expect(fictional()).not.toBeSelected()
     await browser.waitUntil(() => stored()?.generativeAi === true)
     await expect(panel().$$('input')[0]).toHaveValue(`${described.title} Generative AI`)
 
     await fictional().click()
-    await browser.waitUntil(() => stored()?.fictional === false)
-    await fictional().click()
     await browser.waitUntil(() => stored()?.fictional === true)
     await screenshot('describe-ticks')
+    await fictional().click()
+    await browser.waitUntil(() => stored()?.fictional === false)
   })
 
   it('a typed title does not outlive a tick: the card and the database show the retitled one, both ways', async () => {
@@ -136,9 +136,9 @@ describe('the Describe page', () => {
     // back to the original title for the later cases
     await titleInput().setValue(`${base} Generative AI`)
     await field('Вымышленные люди и объекты').click()
-    await browser.waitUntil(() => stored()?.fictional === false)
-    await field('Вымышленные люди и объекты').click()
     await browser.waitUntil(() => stored()?.fictional === true)
+    await field('Вымышленные люди и объекты').click()
+    await browser.waitUntil(() => stored()?.fictional === false)
     await browser.waitUntil(() => stored()?.title === `${base} Generative AI`)
   })
 
@@ -245,19 +245,27 @@ describe('the Describe page', () => {
   it('turns the AI ticks of the marked files off and on at once, with the title labels', async () => {
     // both files are still marked by the previous case
     await expect(bulkBar()).toHaveText(expect.stringContaining('Выбрано 2'))
-    const [, , , generativeAi, fictional] = await bulkBar().$$('select')
+    const [, , , generativeAi] = await bulkBar().$$('select')
+    const fictional = () => bulkBar().$('select[aria-label="Вымышленные люди и объекты"]')
+    // chosen, then hidden by Generative AI off: the value is not applied
+    await choose(fictional(), 'on')
     await choose(generativeAi, 'off')
-    await choose(fictional, 'off')
+    await expect(fictional()).not.toBeExisting()
     await button('Пометить').click()
     await expectText('Изменено файлов: 2 из 2')
     await browser.waitUntil(() => storedFiles().every((file) => !file.generativeAi && !file.fictional))
     for (const file of storedFiles()) expect(file.title).not.toContain('Generative AI')
 
     await choose(generativeAi, 'on')
-    await choose(fictional, 'on')
+    await choose(fictional(), 'on')
     await button('Пометить').click()
     await browser.waitUntil(() => storedFiles().every((file) => file.generativeAi && file.fictional))
     for (const file of storedFiles()) expect(file.title.endsWith('Generative AI')).toBe(true)
+
+    // back to the default for the later cases
+    await choose(fictional(), 'off')
+    await button('Пометить').click()
+    await browser.waitUntil(() => storedFiles().every((file) => !file.fictional))
     await markAll().click() // clear the marks again
   })
 

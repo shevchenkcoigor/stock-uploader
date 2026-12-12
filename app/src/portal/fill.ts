@@ -1,5 +1,5 @@
-// Fills the side panel for the CURRENT selection of the uploads page: category, the two AI checkboxes and,
-// on request, Save work. It never clicks Submit or anything that deletes; those elements are not reachable
+// Fills the side panel for the CURRENT selection of the uploads page: category, the two AI checkboxes, «No» to
+// «Recognizable people or property?» when asked and, on request, Save work. It never clicks Submit or anything that deletes; those elements are not reachable
 // from here (locate.ts hands out no handle to them).
 import { goToFirstPage, goToNextPage, type PageTiming } from './pages'
 import { FILES_MISSING_TEXT, findOnPage, selectIds, type ModifierMemory, type NameCache } from './select'
@@ -155,6 +155,8 @@ interface PanelState {
   readonly categoryLabel: string
   readonly ai: boolean | null
   readonly fictional: boolean | null
+  /** Whether «No» is chosen for the releases question; null when the portal does not ask it. */
+  readonly noReleases: boolean | null
   readonly saveDisabled: boolean | null
   readonly ids: string
 }
@@ -167,6 +169,7 @@ function panelState(doc: Document): PanelState {
     categoryLabel: found.category ? label(found.category) : '',
     ai: found.generativeAi?.checked ?? null,
     fictional: found.fictional?.checked ?? null,
+    noReleases: found.noReleases?.checked ?? null,
     saveDisabled: found.saveWork?.disabled ?? null,
     ids: [...(footerFileIds(doc) ?? [])].sort().join(','),
   }
@@ -220,8 +223,9 @@ async function waitSettled(doc: Document, wantedIds: readonly string[] | null, t
 
 const CONTENT_TYPE_NAME: Readonly<Record<ContentType, string>> = { photo: 'Photos', illustration: 'Illustrations' }
 
-function describeState(type: string, category: string, ai: boolean, fictional: boolean): string {
-  return `тип файла «${type}», категория «${category}», AI ${ai ? 'да' : 'нет'}, fictional ${fictional ? 'да' : 'нет'}`
+function describeState(type: string, category: string, ai: boolean, fictional: boolean, noReleases: boolean | null): string {
+  const releases = noReleases === null ? '' : `, releases «No» ${noReleases ? 'да' : 'нет'}`
+  return `тип файла «${type}», категория «${category}», AI ${ai ? 'да' : 'нет'}, fictional ${fictional ? 'да' : 'нет'}${releases}`
 }
 
 /** Null when the panel shows what was requested; otherwise "expected vs actual" for the error. */
@@ -234,14 +238,24 @@ function mismatch(doc: Document, options: FillOptions, categoryValue: string): s
     state.categoryValue === categoryValue &&
     state.categoryLabel === options.category &&
     (state.ai ?? false) === options.generativeAi &&
-    (state.fictional ?? false) === fictional
+    (state.fictional ?? false) === fictional &&
+    state.noReleases !== false
   if (same) return null
-  return `ожидалось: ${describeState(typeText, options.category, options.generativeAi, fictional)}; в портале: ${describeState(
+  const expected = describeState(
+    typeText,
+    options.category,
+    options.generativeAi,
+    fictional,
+    state.noReleases === null ? null : true,
+  )
+  const actual = describeState(
     state.contentTypeLabel,
     state.categoryLabel,
     state.ai ?? false,
     state.fictional ?? false,
-  )}`
+    state.noReleases,
+  )
+  return `ожидалось: ${expected}; в портале: ${actual}`
 }
 
 async function apply(doc: Document, options: FillOptions, timing: Timing, steps: string[]): Promise<void> {
@@ -254,6 +268,10 @@ async function apply(doc: Document, options: FillOptions, timing: Timing, steps:
     await setChecked(() => locatePortal(doc).fictional, true, 'People and Property are fictional', timing, steps)
   } else if (locatePortal(doc).fictional?.checked) {
     await setChecked(() => locatePortal(doc).fictional, false, 'People and Property are fictional', timing, steps)
+  }
+  // after the AI ticks, as the question may come and go with them; one that shows up late fails the read-back
+  if (locatePortal(doc).noReleases) {
+    await setChecked(() => locatePortal(doc).noReleases, true, 'Recognizable people or property: No', timing, steps)
   }
 }
 

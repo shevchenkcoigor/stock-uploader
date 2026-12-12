@@ -113,7 +113,7 @@ mod tests {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap();
-        assert_eq!((ai, fictional, export_path.as_str()), (1, 1, ""));
+        assert_eq!((ai, fictional, export_path.as_str()), (1, 0, ""));
         assert!(!backup::list_backups(&backup::backup_dir_for(&path), "state").is_empty(), "backed up first");
     }
 
@@ -210,7 +210,7 @@ mod tests {
 
         drop(open_read_only_at(&path).unwrap().unwrap());
 
-        assert_eq!(version_of(&path), 1);
+        assert_eq!(version_of(&path), 2);
         assert_eq!(backup::list_backups(&backup::backup_dir_for(&path), "state").len(), 2, "before and after");
     }
 
