@@ -17,3 +17,12 @@ fi
 if grep -qE '\.(ts|tsx|js|jsx)$' <<<"$staged"; then
   npm run --silent lint || fail "oxlint failed (needs npm ci in this worktree)"
 fi
+
+# Secrets in the staged changes; skipped (never fails) when gitleaks is not installed. CI scans the full history.
+if command -v gitleaks >/dev/null 2>&1; then
+  # from the repository root: in a subdirectory gitleaks scans nothing
+  (cd .. && gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml) \
+    || { echo "pre-commit: gitleaks found a possible secret in the staged changes (values are redacted above)" >&2; exit 1; }
+else
+  echo "pre-commit: gitleaks not installed, secret scan skipped (brew install gitleaks)" >&2
+fi

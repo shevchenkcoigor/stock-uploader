@@ -20,7 +20,7 @@ cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnin
 
 Window tests (`app/e2e`, own `package.json`; part of `CI gate` on Linux, Windows and macOS): `cd app/e2e && npm run build:app && npm test`. Specs are `app/e2e/specs/01-…07-*.e2e.ts`; the portal window opens the fake page `app/e2e/fake-portal.ts` via `STOCK_E2E_PORTAL_URL` (debug `e2e` builds only; `lib.rs` refuses the feature in release).
 
-`cd app && npm run fix` applies the automatic fixes. `.githooks/pre-commit` only checks `cargo fmt` and `oxlint` for staged files (enable once: `git config core.hooksPath .githooks`); CI runs the checks in `checks.yml` (lint, vitest, build, `cargo fmt`/`clippy`/`test`, dependency audit) on every pull request, so run them locally only when you want faster feedback.
+`cd app && npm run fix` applies the automatic fixes. `.githooks/pre-commit` only checks `cargo fmt`, `oxlint` and (when installed) `gitleaks` for staged files (enable once: `git config core.hooksPath .githooks`); CI runs the checks in `checks.yml` (lint, vitest, build, `cargo fmt`/`clippy`/`test`, dependency audit, `Secret scan`: gitleaks over the full history, rules in `.gitleaks.toml`) on every pull request, so run them locally only when you want faster feedback.
 
 ## Subagents
 
@@ -63,5 +63,5 @@ Pipeline logic goes in `app/src-tauri/src/core/` (no Tauri types, no UI; progres
   5. After the PR shows `MERGED`: `git pull --ff-only` in the main checkout, then remove the worktree and the local branch.
 - **Every feature and fix that changes what the window shows or does adds or updates a window test case in `app/e2e/specs` in the same PR** (shared helpers and `startFile()` are in `app/e2e/support.ts`; one app start serves all spec files, so a file resets its own state). `reviewer` checks this: a UI-visible change without an e2e case is a finding. Keep the suite fast: measure slow cases and fix the cause instead of raising timeouts. What only the real Adobe portal can show is the manual list in `README.md`.
 - A new feature requires a GitHub issue. If none exists, create one (`gh issue create`) before starting work, and reference it in the branch/commits.
-- CI (`.github/workflows/build.yml`) starts on every pull request (and on push to `main`): the checks of `checks.yml`, then builds on every OS, then `CI gate`, the one required check. A new job must be added to the `needs` of `CI gate`.
+- CI (`.github/workflows/build.yml`) starts on every pull request (and on push to `main`): the checks of `checks.yml`, then builds on every OS, then `CI gate`, the one required check. A new job must be added to the `needs` of `CI gate`. `.github/workflows/codeql.yml` is a separate workflow, not part of `CI gate`; its results are under Security → Code scanning.
 - After committing, the user expects the `.app` to be rebuilt and reopened from the worktree (`cd app && npm run tauri -- build --bundles app`, then `open -n "app/src-tauri/target/release/bundle/macos/Stock Uploader.app"`).

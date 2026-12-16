@@ -1,0 +1,4 @@
+# Default gitleaks rules plus nothing else: a full-history scan found no leaks, so there is no allowlist.
+# Add an [[allowlists]] entry only for a genuine test fixture, with a comment saying why it is not a secret.
+[extend]
+useDefault = true
