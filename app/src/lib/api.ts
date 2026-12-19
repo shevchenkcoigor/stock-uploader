@@ -217,6 +217,24 @@ export const uploadApi = {
   closeEmbeddedPortal: () => invoke<void>('portal_embed_close'),
 }
 
+/** Result of the Facebook spike publish. */
+export interface FbSpikeResult {
+  status: 'done' | 'error'
+  steps: string[]
+  error?: string | null
+  postId: string | null
+  postUrl: string | null
+}
+
+/** Debug spike: the Facebook group in a child webview over the main window. */
+export const fbSpikeApi = {
+  open: (bounds: PortalBounds) => invoke<void>('fb_spike_open', { bounds }),
+  setBounds: (bounds: PortalBounds) => invoke<void>('fb_spike_set_bounds', { bounds }),
+  hide: () => invoke<void>('fb_spike_hide'),
+  close: () => invoke<void>('fb_spike_close'),
+  publish: (text: string) => invoke<FbSpikeResult>('fb_spike_publish', { text }),
+}
+
 /** Logical px relative to the window content. */
 export interface PortalBounds {
   x: number

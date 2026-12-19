@@ -71,7 +71,7 @@ pub struct PortalBounds {
 
 impl PortalBounds {
     /// The rectangle for the webview; a non-finite or negative value is replaced by 0 so a bad measurement cannot fail the call.
-    fn to_rect(self) -> Rect {
+    pub(crate) fn to_rect(self) -> Rect {
         let clean = |value: f64| if value.is_finite() { value.max(0.0) } else { 0.0 };
         Rect {
             position: LogicalPosition::new(clean(self.x), clean(self.y)).into(),

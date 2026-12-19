@@ -5,6 +5,7 @@ mod db;
 mod describe_cmd;
 mod error;
 mod events;
+mod fb_spike;
 mod files;
 mod notification_cmd;
 mod portal_cmd;
@@ -35,6 +36,8 @@ pub fn run() {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         Ok(())
     });
+    #[cfg(debug_assertions)]
+    let builder = builder.manage(fb_spike::FbGate::default());
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -89,7 +92,20 @@ pub fn run() {
             files::thumbnail,
             files::open_path,
             files::reveal_path,
+            fb_spike::fb_spike_open,
+            fb_spike::fb_spike_set_bounds,
+            fb_spike::fb_spike_hide,
+            fb_spike::fb_spike_close,
+            fb_spike::fb_spike_publish,
+            fb_spike::fb_spike_reload,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Stock Uploader");
+        .build(tauri::generate_context!())
+        .expect("error while building Stock Uploader")
+        .run(|_app, _event| {
+            // Dev-only Facebook harness (no-op without STOCK_FB_SPIKE_DIR).
+            #[cfg(debug_assertions)]
+            if matches!(_event, tauri::RunEvent::Ready) {
+                fb_spike::start(_app);
+            }
+        });
 }
