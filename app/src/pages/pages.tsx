@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import { DescribePage } from './DescribePage'
+import { FacebookSpikePage } from './FacebookSpikePage'
 import { LogPage } from './LogPage'
 import { ScanPage } from './ScanPage'
 import { SettingsPage } from './SettingsPage'
@@ -23,5 +24,6 @@ export const PAGES: PageDef[] = [
   { id: 'describe', title: '2. Описание', component: DescribePage },
   { id: 'upload', title: '3. Загрузка', component: UploadPage },
   { id: 'log', title: 'Журнал', component: LogPage },
+  ...(import.meta.env.DEV ? [{ id: 'fb-spike', title: 'Facebook (spike)', component: FacebookSpikePage }] : []),
   { id: 'settings', title: 'Настройки', component: SettingsPage, bottom: true },
 ]
