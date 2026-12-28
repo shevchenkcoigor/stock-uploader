@@ -148,6 +148,9 @@ describe('the pipeline, from scan to «submitted»', () => {
     // the title is the first field of the card
     await panel().$$('input')[0].setValue(editedTitle)
     await expect(visiblePage()).toHaveText(expect.stringContaining(`Сохранено: ${name}`))
+    // Clearing the field saves an empty title at once, so that message can be older than the typed title: wait for the
+    // title itself, or its later save replaces the message of the approval.
+    await browser.waitUntil(() => storedFiles()[1].title === editedTitle)
 
     await panel().$('button=Одобрить файл').click()
     await expect(visiblePage()).toHaveText(expect.stringContaining('Одобрено: 1'))

@@ -5,21 +5,15 @@ updates:
   - package-ecosystem: npm
     directory: /app
     schedule: { interval: weekly }
-    # hold @tauri-apps/api and @tauri-apps/cli at 2.12 (patches still come), like the tauri crate below: tauri 2.13
-    # needs gtk 0.19, the optional tauri-plugin-wdio-webdriver (e2e feature) needs gtk 0.18, and both gtk-sys
-    # declare `links = "gtk-3"`, so the crate cannot resolve. The npm packages and the crate share a minor.
-    # Remove these entries (npm and cargo) once tauri-plugin-wdio-webdriver supports gtk 0.19; then bump all three together.
-    # plugin-dialog is held at 2.8 too (npm and cargo): its 2.9 requires @tauri-apps/api and tauri 2.13.
+    # The @tauri-apps/api and plugin packages share a minor with their crates (the cargo block below), or the Tauri
+    # CLI fails the build: when a minor update arrives for one side only, bring the other into the same pull request.
     ignore:
       # the types follow the Node version CI runs on; raise both together
       - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
-      - { dependency-name: "@tauri-apps/api", update-types: ["version-update:semver-minor"] }
-      - { dependency-name: "@tauri-apps/cli", update-types: ["version-update:semver-minor"] }
-      - { dependency-name: "@tauri-apps/plugin-dialog", update-types: ["version-update:semver-minor"] }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
-  # the window tests: @wdio/tauri-service decides which major of WebdriverIO fits. It is pinned to 2.0.0-next.2
-  # (the 2.0 prereleases are the ones that accept WebdriverIO 10); move to 2.0.0 once released.
+  # the window tests: @wdio/tauri-service decides which major of WebdriverIO fits. Its major goes together with the
+  # one of the tauri-plugin-wdio-webdriver crate (the cargo block below).
   # `overrides` in package.json force patched minimatch (GHSA-g3hv-75wg-m249) and glob (GHSA-qxr8-q827-836c) on
   # mocha and readdir-glob, and patched css-what (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,
   # GHSA-9j36-46c5-8qff) and parse5 (GHSA-wp8c-jm64-5g84) on cheerio (from webdriverio); drop each once those depend
@@ -39,15 +33,10 @@ updates:
   - package-ecosystem: cargo
     directory: /app/src-tauri
     schedule: { interval: weekly }
-    # keyring 4 drops the features used here; move to it by hand. The WebDriver plugin of the window tests stays
-    # on 1.x although @wdio/tauri-service is on the 2.0 prerelease (the window tests pass with this pair); move it
-    # by hand together with the service to the final 2.0.0.
-    # tauri is held at 2.12 and tauri-plugin-dialog at 2.8 (patches still come): see the npm /app block above for why; remove it together with those.
+    # keyring 4 drops the features used here; move to it by hand. A major update of the WebDriver plugin of the
+    # window tests goes into one pull request with @wdio/tauri-service (the npm /app/e2e block above).
     ignore:
-      - { dependency-name: tauri, update-types: ["version-update:semver-minor"] }
-      - { dependency-name: tauri-plugin-dialog, update-types: ["version-update:semver-minor"] }
       - { dependency-name: keyring, update-types: ["version-update:semver-major"] }
-      - { dependency-name: tauri-plugin-wdio-webdriver, update-types: ["version-update:semver-major"] }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
   - package-ecosystem: github-actions
