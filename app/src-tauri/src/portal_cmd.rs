@@ -480,10 +480,12 @@ const GROUP_EVENT: &str = "portal-group";
 const WAIT_EVENT: &str = "portal-wait";
 /// Pause between retries while the portal has not listed the uploaded files yet.
 #[cfg(not(feature = "e2e"))]
-const RETRY_PAUSE_SECS: u32 = 20;
+const RETRY_PAUSE: Duration = Duration::from_secs(20);
 /// Window tests use a short pause so a deferred group does not stall the run.
 #[cfg(feature = "e2e")]
-const RETRY_PAUSE_SECS: u32 = 1;
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
+/// How long a navigation or reload is given to leave the old page.
+const NAVIGATION_START: Duration = Duration::from_secs(2);
 /// How long to wait for a page to finish loading.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -491,15 +493,9 @@ fn error_result(message: impl Into<String>) -> PortalFillResult {
     PortalFillResult { status: "error", steps: Vec::new(), error: Some(message.into()), skipped: Vec::new() }
 }
 
-/// Sleeps `seconds`, checking the cancel flag every second; returns false when cancelled.
-fn pause(cancel: &AtomicBool, seconds: u32) -> bool {
-    for _ in 0..seconds {
-        if cancel.load(Ordering::SeqCst) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
-    !cancel.load(Ordering::SeqCst)
+/// Sleeps `duration`, ending at once when the run is cancelled or the portal closed.
+fn pause(window: &Webview, cancel: &AtomicBool, duration: Duration) -> portal::Round {
+    portal::pause(|| cancel.load(Ordering::SeqCst), || is_closed(window), duration, POLL_INTERVAL)
 }
 
 /// Navigates the window to `target` and waits until the page reports `complete`.
@@ -536,8 +532,27 @@ fn await_page(window: &Webview, cancel: &AtomicBool) -> portal::LoadWait {
 
 /// Waits for the page that a navigation or reload brings; false when cancelled.
 fn wait_loaded(window: &Webview, cancel: &AtomicBool) -> bool {
-    // Give the navigation time to start, so the old page is not read as loaded.
-    pause(cancel, 2) && await_page(window, cancel) != portal::LoadWait::Cancelled
+    // Give the navigation time to start, so the old page is not read as loaded. A closed portal ends both waits.
+    pause(window, cancel, NAVIGATION_START) != portal::Round::Cancelled
+        && await_page(window, cancel) != portal::LoadWait::Cancelled
+}
+
+/// Pauses before a retry, then reloads the portal page.
+fn pause_and_reload(window: &Webview, cancel: &AtomicBool) -> portal::Round {
+    let paused = pause(window, cancel, RETRY_PAUSE);
+    if paused != portal::Round::Ready {
+        return paused;
+    }
+    let reloaded = reload_and_wait(window, cancel);
+    if cancel.load(Ordering::SeqCst) {
+        portal::Round::Cancelled
+    } else if is_closed(window) {
+        portal::Round::Closed
+    } else if reloaded {
+        portal::Round::Ready
+    } else {
+        portal::Round::ReloadFailed
+    }
 }
 
 /// How one pass over a group ended.
@@ -577,21 +592,24 @@ fn fill_group(
                 return GroupRun::Done(result);
             }
             portal::Next::WaitForSite => {
-                if !wait_for_site(app, window, wait_minutes, spent + group_started.elapsed(), cancel) {
-                    if cancel.load(Ordering::SeqCst) {
-                        result.error = Some(portal::CANCELLED.to_string());
+                match wait_for_site(app, window, wait_minutes, spent + group_started.elapsed(), cancel) {
+                    Some(portal::Round::Ready) => continue,
+                    end => {
+                        if let Some(error) = end.and_then(portal::Round::halt_error) {
+                            result.error = Some(error.to_string());
+                        }
+                        return GroupRun::Done(result);
                     }
-                    return GroupRun::Done(result);
                 }
-                continue;
             }
             portal::Next::Retry => {}
         }
         let left = portal::minutes_left(wait_minutes, elapsed);
         let _ = app.emit(WAIT_EVENT, format!("портал не готов, попытка {attempt}, осталось {left} мин"));
-        if !pause(cancel, RETRY_PAUSE_SECS) || !reload_and_wait(window, cancel) {
-            if cancel.load(Ordering::SeqCst) {
-                result.error = Some(portal::CANCELLED.to_string());
+        let round = pause_and_reload(window, cancel);
+        if round != portal::Round::Ready {
+            if let Some(error) = round.halt_error() {
+                result.error = Some(error.to_string());
             }
             return GroupRun::Done(result);
         }
@@ -602,21 +620,29 @@ fn fill_group(
 /// How often the window's address is checked while waiting for the user to log in.
 const SITE_POLL: Duration = Duration::from_secs(2);
 
-/// Waits, without reloading, until the window is on the portal's site again; false when cancelled or the budget ended.
-fn wait_for_site(app: &AppHandle, window: &Webview, wait_minutes: u32, spent: Duration, cancel: &AtomicBool) -> bool {
-    let Ok(target) = portal_url() else { return false };
+/// Waits, without reloading, until the window is on the portal's site again (`Ready`), or the run is cancelled or
+/// the portal closed; `None` when the budget ended.
+fn wait_for_site(
+    app: &AppHandle,
+    window: &Webview,
+    wait_minutes: u32,
+    spent: Duration,
+    cancel: &AtomicBool,
+) -> Option<portal::Round> {
+    let target = portal_url().ok()?;
     let started = Instant::now();
     while portal::can_retry(wait_minutes, spent + started.elapsed()) {
         let left = portal::minutes_left(wait_minutes, spent + started.elapsed());
         let _ = app.emit(WAIT_EVENT, format!("жду вход в портал, осталось {left} мин"));
-        if !pause(cancel, SITE_POLL.as_secs() as u32) {
-            return false;
+        let paused = pause(window, cancel, SITE_POLL);
+        if paused != portal::Round::Ready {
+            return Some(paused);
         }
         if window.url().is_ok_and(|url| portal::page_check(&url, &target) != portal::PageCheck::Elsewhere) {
-            return true;
+            return Some(portal::Round::Ready);
         }
     }
-    false
+    None
 }
 
 /// Turns a group's result into the final record (without emitting anything).
@@ -724,16 +750,7 @@ impl portal::Host for RunHost<'_> {
             WAIT_EVENT,
             format!("ждём файлы в портале: групп {groups}, попытка {attempt}, осталось {minutes_left} мин"),
         );
-        if !pause(self.cancel, RETRY_PAUSE_SECS) {
-            return portal::Round::Cancelled;
-        }
-        if reload_and_wait(self.window, self.cancel) {
-            portal::Round::Ready
-        } else if self.cancelled() {
-            portal::Round::Cancelled
-        } else {
-            portal::Round::ReloadFailed
-        }
+        pause_and_reload(self.window, self.cancel)
     }
 }
 
@@ -762,6 +779,7 @@ fn fill_groups(
         let error = match fate {
             portal::Fate::NotChecked => portal::NOT_CHECKED,
             portal::Fate::ReloadFailed => portal::RELOAD_FAILED,
+            portal::Fate::Closed => portal::PORTAL_CLOSED,
             portal::Fate::Cancelled => portal::CANCELLED,
             portal::Fate::Missing => "",
             portal::Fate::NotRun | portal::Fate::Done | portal::Fate::Failed => continue,
