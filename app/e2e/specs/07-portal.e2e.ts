@@ -35,6 +35,7 @@ import {
   unfillFiles,
   pressCancel,
   waitForText,
+  waitForApp,
 } from '../support.ts'
 
 const [FIRST, SECOND] = ['first.jpg', 'second.jpg']
@@ -280,6 +281,46 @@ describe('the portal fill', () => {
     await portal.goto(`http://127.0.0.1:${portalPort()}/uploads`)
     await browser.waitUntil(() => statuses().join() === 'filled,filled', { timeout: 30_000 })
     expect((await portal.state()).saved.map((group) => group.names)).toEqual([[FIRST, SECOND]])
+  })
+
+  it('ends the fill at once when the window is closed while it waits for the user to log in', async () => {
+    unfillFiles()
+    await setGroup(SECOND, '1', 'photo')
+    await portal.reset([FIRST, SECOND])
+    await button('Открыть портал').click()
+    await browser.waitUntil(async () => (await portal.state()).ready >= 1)
+    // the handles are taken now: once on another site, the window is no longer recognised as the portal's
+    const [portalWindow] = await portalHandles()
+    const appWindow = await browser.getWindowHandle()
+    const closePortalWindow = async () => {
+      if (!(await browser.getWindowHandles()).includes(portalWindow)) return
+      await browser.switchToWindow(portalWindow)
+      await browser.closeWindow()
+      await browser.switchToWindow(appWindow)
+    }
+    try {
+      const { otherPort } = await portal.state()
+      await portal.goto(`http://127.0.0.1:${otherPort}/somewhere-else`)
+      await browser.waitUntil(async () => (await portal.state()).elsewhereReady === 1)
+      await button('Загрузить').click()
+      await waitForText('жду вход в портал')
+
+      await closePortalWindow()
+      await browser.waitUntil(async () => !(await browser.getWindowHandles()).includes(portalWindow))
+
+      await waitForApp(
+        () => document.querySelector('main > div:not([hidden])')?.textContent ?? '',
+        (shown) => shown.includes('окно портала закрыто, заполнение прервано'),
+        'the fill did not report the closed portal window',
+        10_000, // the fill has to stop at once, far sooner than its waiting budget
+      )
+      await expect(button('Отмена')).not.toBeExisting()
+      expect(statuses()).toEqual(['uploaded', 'uploaded'])
+    } finally {
+      // a failed case leaves the fill running and the window on the other site: end both for the cases after it
+      if (await button('Отмена').isExisting()) await pressCancel()
+      await closePortalWindow()
+    }
   })
 
   it('shows the filled files as «Заполнен» and marks them submitted', async () => {

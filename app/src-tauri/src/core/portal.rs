@@ -250,6 +250,25 @@ pub fn wait_for_page(
     }
 }
 
+/// Waits `duration`, asking every `poll` whether the run was cancelled or the portal closed: either ends the wait
+/// at once (`Cancelled` wins), otherwise it ends `Ready`.
+pub fn pause(cancelled: impl Fn() -> bool, closed: impl Fn() -> bool, duration: Duration, poll: Duration) -> Round {
+    let started = Instant::now();
+    loop {
+        if cancelled() {
+            return Round::Cancelled;
+        }
+        if closed() {
+            return Round::Closed;
+        }
+        let left = duration.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Round::Ready;
+        }
+        std::thread::sleep(poll.min(left));
+    }
+}
+
 /// Start of the error that the page script gives when the files are not on the current Uploads page.
 const FILES_MISSING_PREFIX: &str = "в портале нет файлов";
 /// Start of the error that the page script gives when the page is not the expected one.
@@ -417,15 +436,30 @@ pub enum Fate {
     NotChecked,
     /// Deferred, then the page could not be reloaded for a retry.
     ReloadFailed,
+    /// Deferred, then the portal was closed while waiting for a retry.
+    Closed,
     Cancelled,
 }
 
-/// How a wait round (pause and page reload) ended.
+/// How a wait (a pause, alone or with a page reload or a login) ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Round {
     Ready,
     Cancelled,
     ReloadFailed,
+    /// The portal was closed.
+    Closed,
+}
+
+impl Round {
+    /// The error that replaces a group's own when the wait was broken off; `None` leaves the group's error.
+    pub fn halt_error(self) -> Option<&'static str> {
+        match self {
+            Round::Cancelled => Some(CANCELLED),
+            Round::Closed => Some(PORTAL_CLOSED),
+            Round::Ready | Round::ReloadFailed => None,
+        }
+    }
 }
 
 /// What the scheduler needs from the outside world: the groups, the clock and the portal window.
@@ -494,6 +528,10 @@ pub fn schedule(host: &mut impl Host, groups: usize, wait_minutes: u32) -> Vec<F
             }
             Round::ReloadFailed => {
                 mark(&mut fates, &deferred, Fate::ReloadFailed);
+                break;
+            }
+            Round::Closed => {
+                mark(&mut fates, &deferred, Fate::Closed);
                 break;
             }
         }
@@ -719,6 +757,34 @@ mod tests {
         };
         let outcome = wait_for_page(probe, || asked.get() == 2, Duration::from_secs(60), Duration::ZERO);
         assert_eq!((outcome, asked.get()), (LoadWait::Cancelled, 2));
+    }
+
+    #[test]
+    fn a_pause_runs_its_full_time() {
+        let started = Instant::now();
+        let duration = Duration::from_millis(20);
+        assert_eq!(pause(|| false, || false, duration, Duration::from_millis(5)), Round::Ready);
+        assert!(started.elapsed() >= duration);
+    }
+
+    #[test]
+    fn a_closed_portal_ends_a_pause_at_once() {
+        let asked = std::cell::Cell::new(0);
+        let closed = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        };
+        assert_eq!(pause(|| false, closed, Duration::from_secs(2), Duration::from_millis(1)), Round::Closed);
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn cancel_wins_over_a_closed_portal_in_a_pause() {
+        let ended = pause(|| true, || true, Duration::from_secs(60), Duration::ZERO);
+        assert_eq!(ended, Round::Cancelled);
+        assert_eq!(ended.halt_error(), Some(CANCELLED));
+        assert_eq!(Round::Closed.halt_error(), Some(PORTAL_CLOSED));
+        assert_eq!(Round::ReloadFailed.halt_error(), None);
     }
 
     fn url(text: &str) -> Url {
@@ -1278,6 +1344,14 @@ mod tests {
         let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done]]);
         host.reload = Round::ReloadFailed;
         assert_eq!(schedule(&mut host, 2, 5), [ReloadFailed, Done]);
+    }
+
+    #[test]
+    fn a_portal_closed_between_rounds_ends_the_deferred_groups_without_another_try() {
+        let mut host = Fake::new(vec![vec![V::Missing], vec![V::Done], vec![V::Missing]]);
+        host.reload = Round::Closed;
+        assert_eq!(schedule(&mut host, 3, 5), [Closed, Done, Closed]);
+        assert_eq!(host.log.last().map(String::as_str), Some("round 1 of 2"));
     }
 
     #[test]
