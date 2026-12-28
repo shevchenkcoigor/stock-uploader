@@ -163,9 +163,10 @@ jobs:
       - name: npm audit
         working-directory: app
         run: npm audit --audit-level=high
+      # ignores the listed domutils advisories only; the script says why and when to remove it
       - name: npm audit (window tests)
         working-directory: app/e2e
-        run: npm audit --audit-level=high
+        run: node ../../.github/scripts/audit-e2e.mjs
       - name: cargo audit
         working-directory: app/src-tauri
         run: cargo audit
