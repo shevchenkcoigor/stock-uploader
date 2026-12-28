@@ -1,0 +1,7 @@
+# Read by `cargo audit` when it runs in app/src-tauri, as the CI step does.
+[advisories]
+ignore = [
+  # zbus 4.4.0 is only a lockfile entry: keyring's optional secret-service dependency, not built on any target.
+  # There is no 4.x fix (the newer zbus entries are patched). Remove when zbus 4 leaves Cargo.lock.
+  "RUSTSEC-2026-0724",
+]
