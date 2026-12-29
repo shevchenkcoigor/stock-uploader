@@ -13,13 +13,15 @@ const PREVIEW_HEIGHT = 180
 
 interface Draft {
   title: string | null
+  /** The title went out with a tick, which may relabel it: it is shown only until the next stored row. */
+  titleSent: boolean
   keywords: string[] | null
   category: string | null
   contentType: ContentType | null
   generativeAi: boolean | null
   fictional: boolean | null
 }
-const NO_DRAFT: Draft = { title: null, keywords: null, category: null, contentType: null, generativeAi: null, fictional: null }
+const NO_DRAFT: Draft = { title: null, titleSent: false, keywords: null, category: null, contentType: null, generativeAi: null, fictional: null }
 
 function Preview({ path }: { path: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined)
@@ -77,7 +79,8 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
   if (row !== seen) {
     setSeen(row)
     setDraft((current) => ({
-      title: current.title !== null && row && current.title.trim() !== row.title ? current.title : null,
+      title: current.title !== null && !current.titleSent && row && current.title.trim() !== row.title ? current.title : null,
+      titleSent: false,
       keywords: null,
       category: null,
       contentType: null,
@@ -99,18 +102,20 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
     window.clearTimeout(timer.current)
     timer.current = undefined
     const merged = { ...draft, ...next }
-    // A tick makes the backend add or remove the title label: the card then shows the stored title, not the typed one.
-    setDraft('generativeAi' in next || 'fictional' in next ? { ...merged, title: null } : merged)
     // Only what the person changed goes out, and a title typed but not yet stored: the rest is read from the stored row.
     const ticks: AiTicks = {
       ...(next.generativeAi != null && { generativeAi: next.generativeAi }),
       ...(next.fictional != null && { fictional: next.fictional }),
     }
     const tick = 'generativeAi' in next || 'fictional' in next
+    // A tick makes the backend add or remove the title label: the typed title stays on the card until the row stored
+    // after the tick arrives, and a later tick does not send it again, over that label.
+    const sendsTitle = merged.title !== null && (typing || (tick && !draft.titleSent))
+    setDraft(tick && merged.title !== null ? { ...merged, titleSent: true } : merged)
     // The typed title goes out only with the typing itself (timer, blur, closing the card) or a tick: a draft that
     // outlived its save must not overwrite a title edited elsewhere since.
     onSave(row.filename, {
-      ...(merged.title !== null && (typing || tick) && { title: merged.title }),
+      ...(sendsTitle && merged.title !== null && { title: merged.title }),
       ...(next.keywords != null && { keywords: next.keywords }),
       ...(next.category != null && { category: next.category }),
       ...(next.contentType != null && { contentType: next.contentType }),
@@ -129,7 +134,7 @@ export function MetaPanel({ row, dims, hasPrev, hasNext, onSave, onStatus, onApp
   )
 
   const typeTitle = (value: string) => {
-    setDraft((current) => ({ ...current, title: value }))
+    setDraft((current) => ({ ...current, title: value, titleSent: false }))
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => commitRef.current(), AUTOSAVE_DELAY_MS)
   }

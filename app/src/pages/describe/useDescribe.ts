@@ -53,10 +53,20 @@ export function useDescribe(active: boolean) {
 
   const say = useCallback((text: string, error = false) => setNotice({ text, error }), [])
 
+  // Saves asked for and not yet stored, and the count of all asked for: rows read while a save was running are older
+  // than the edit the page shows, and would put the old value back under the next click. The last save refreshes again.
+  const pendingSaves = useRef(0)
+  const askedSaves = useRef(0)
+
   const refresh = useCallback(() => {
+    const idle = pendingSaves.current === 0
+    const askedBefore = askedSaves.current
     describeApi
       .files()
-      .then(setRows)
+      .then((found) => {
+        // no save was running when the read was asked for, and none was asked for since
+        if (idle && askedSaves.current === askedBefore) setRows(found)
+      })
       .catch((reason) => say(String(reason), true))
   }, [say])
 
@@ -152,14 +162,20 @@ export function useDescribe(active: boolean) {
   // are stored: two quick edits both stay, and a stale row on the page cannot put an old value back.
   const saving = useRef<Promise<unknown>>(Promise.resolve())
   const save = (filename: string, edit: RowEdit) => {
+    pendingSaves.current += 1
+    askedSaves.current += 1
     const run = () =>
       report(async () => {
-        const stored = (await describeApi.files()).find((row) => row.filename === filename)
-        if (!stored) throw new Error('файла больше нет в списке')
-        const { title, keywords, category, contentType, ticks } = saveArgs(stored, edit)
-        const saved = await describeApi.save(filename, title, keywords, category, contentType, ticks)
-        if (!saved) throw new Error('файл уже отправлен или не подлежит описанию, его не правят')
-        return `Сохранено: ${filename}`
+        try {
+          const stored = (await describeApi.files()).find((row) => row.filename === filename)
+          if (!stored) throw new Error('файла больше нет в списке')
+          const { title, keywords, category, contentType, ticks } = saveArgs(stored, edit)
+          const saved = await describeApi.save(filename, title, keywords, category, contentType, ticks)
+          if (!saved) throw new Error('файл уже отправлен или не подлежит описанию, его не правят')
+          return `Сохранено: ${filename}`
+        } finally {
+          pendingSaves.current -= 1 // before the refresh that `report` asks for
+        }
       }, `не удалось сохранить ${filename}`)
     const next = saving.current.then(run)
     saving.current = next
